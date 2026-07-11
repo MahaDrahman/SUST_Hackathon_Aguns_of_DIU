@@ -76,6 +76,20 @@ export default function AgentDashboard() {
     return <span className="text-green-600 text-xs">{Math.round(mins)} min</span>;
   };
 
+  const confidenceBadge = (conf: number) => {
+    const pct = Math.round(conf * 100);
+    const note = conf < 0.4 ? ' · Stale/missing data' : '';
+    return (
+      <span className={`text-xs font-medium ${
+        pct >= 70 ? 'text-green-600' :
+        pct >= 40 ? 'text-yellow-600' :
+        'text-red-600'
+      }`}>
+        {pct}% confidence{note}
+      </span>
+    );
+  };
+
   return (
     <div className="p-6 max-w-6xl mx-auto">
       <h1 className="text-2xl font-bold mb-2">Agent Dashboard</h1>
@@ -123,7 +137,7 @@ export default function AgentDashboard() {
           </div>
           <div className="text-sm text-zinc-600 mt-1">
             Shared cash runs out at {formatTime(projection.cash_exhaustion_at)}
-            {' · '}Confidence: {Math.round(projection.cash_confidence * 100)}%
+            {' · '}{confidenceBadge(projection.cash_confidence)}
           </div>
         </div>
       )}
@@ -155,7 +169,9 @@ export default function AgentDashboard() {
                   </div>
                   {pp && (
                     <div className="text-xs text-zinc-500 ml-20">
-                      Net depletion: ৳{pp.net_depletion_rate}/min · {projectionBadge(pp.exhaustion_minutes)}
+                      Net depletion: ৳{pp.net_depletion_rate}/min ·
+                      {' '}{projectionBadge(pp.exhaustion_minutes)} ·
+                      {' '}{confidenceBadge(pp.confidence)}
                     </div>
                   )}
                 </div>
@@ -187,7 +203,7 @@ export default function AgentDashboard() {
                 projection.provider_projections?.reduce((s: number, p: any) => s + p.net_depletion_rate, 0) || 0
               ).toFixed(2)}/min (cash_out − cash_in)</div>
               <div>Projected exhaustion: {formatTime(projection.cash_exhaustion_at)}</div>
-              <div>Confidence: {Math.round(projection.cash_confidence * 100)}%</div>
+              <div>{confidenceBadge(projection.cash_confidence)}</div>
             </div>
           )}
         </div>
