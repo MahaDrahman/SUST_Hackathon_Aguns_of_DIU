@@ -211,7 +211,23 @@ export default function AgentDashboard() {
 
       {/* Alerts */}
       <div className="bg-white border rounded-xl p-5 shadow-sm mb-6">
-        <h2 className="font-semibold mb-3">Alerts ({alerts.length})</h2>
+        <div className="flex items-center justify-between mb-3">
+          <h2 className="font-semibold">Alerts ({alerts.length})</h2>
+          <button
+            onClick={async () => {
+              try {
+                const res = await api.alerts.scan();
+                addLog(`Scan complete: ${res.created} new alert(s)`);
+                if (selectedId) loadData(selectedId);
+              } catch (e: any) {
+                addLog(`Scan failed: ${e.message}`);
+              }
+            }}
+            className="text-xs bg-indigo-600 text-white px-3 py-1.5 rounded hover:bg-indigo-700"
+          >
+            Scan for alerts
+          </button>
+        </div>
         {alerts.length === 0 && <p className="text-sm text-zinc-400">No alerts</p>}
         <div className="space-y-2 max-h-48 overflow-auto">
           {alerts.map((a: any) => (

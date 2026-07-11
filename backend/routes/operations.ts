@@ -140,6 +140,15 @@ router.post('/alerts', authenticate, requireAdmin, async (req: express.Request, 
 	}
 });
 
+router.post('/alerts/scan', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.scanAlerts(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		res.status(400).json({ success: false, error: e.message });
+	}
+});
+
 router.put('/alerts/:id', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {
 	try {
 		const result = await controllers.updateAlert(req);

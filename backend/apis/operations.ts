@@ -5,7 +5,7 @@ import {
 	getCashDrawer, upsertCashDrawer,
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
-	getAlerts, createAlert, updateAlertStatus, getAlertHistory,
+	getAlerts, createAlert, updateAlertStatus, getAlertHistory, autoGenerateAlerts,
 	getAgentById, getProjection,
 } from '../schemas';
 
@@ -110,6 +110,11 @@ const getAlertAudit = async (req: express.Request): Promise<object> => {
 	return getAlertHistory(id);
 };
 
+const scanAlerts = async (_req: express.Request): Promise<object> => {
+	const count = autoGenerateAlerts();
+	return { created: count };
+};
+
 const getProjectionHandler = async (req: express.Request): Promise<object> => {
 	const agent_id = parseInt(req.params.agentId);
 	const projection = getProjection(agent_id);
@@ -122,7 +127,7 @@ const operationsApi = {
 	getDrawer, setDrawer,
 	listBalances, showLiquidity, listAgentLiquidity, setBalance,
 	sendTransaction, listTransactions,
-	listAlerts, createNewAlert, updateAlert, getAlertAudit,
+	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts,
 	getProjection: getProjectionHandler,
 };
 export default operationsApi;

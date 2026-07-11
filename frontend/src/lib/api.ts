@@ -47,5 +47,6 @@ export const api = {
     create: (body: any) => request('/operations/alerts', { method: 'POST', body: JSON.stringify(body) }),
     update: (id: number, body: any) => request(`/operations/alerts/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
     history: (id: number) => request(`/operations/alerts/${id}/history`),
+    scan: () => request('/operations/alerts/scan', { method: 'POST' }),
   },
 };

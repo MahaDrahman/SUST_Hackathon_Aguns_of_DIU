@@ -364,6 +364,93 @@ const getAlertHistory = (alert_id: number) => {
 	return db.prepare('SELECT * FROM alert_history WHERE alert_id = ? ORDER BY created_at ASC').all(alert_id);
 };
 
+const autoGenerateAlerts = (): number => {
+	const db = getDb();
+	const agents = getAllAgents() as Agent[];
+	let created = 0;
+
+	const hasOpenAlert = db.prepare(`
+		SELECT id FROM alerts
+		WHERE agent_id = ? AND (provider_id IS ? OR provider_id = ?) AND type = ? AND status IN ('open', 'acknowledged', 'escalated')
+		LIMIT 1
+	`);
+
+	for (const agent of agents) {
+		if (agent.role !== 'agent') continue;
+		const proj = getProjection(agent.id);
+		if (!proj) continue;
+
+		// Liquidity alerts for shared cash
+		if (proj.cash_exhaustion_minutes !== null && proj.cash_exhaustion_minutes < 60) {
+			const existing = hasOpenAlert.get(agent.id, null, null, 'liquidity');
+			if (!existing) {
+				const severity = proj.cash_exhaustion_minutes < 30 ? 'critical' : 'high';
+				const evidence = JSON.stringify({
+					shared_cash: proj.shared_cash,
+					exhaustion_minutes: Math.round(proj.cash_exhaustion_minutes * 10) / 10,
+					confidence: Math.round(proj.cash_confidence * 100) / 100,
+				});
+				createAlert({
+					agent_id: agent.id,
+					type: 'liquidity',
+					severity,
+					owner_role: 'field_officer',
+					evidence_json: evidence,
+					recommended_action: `${severity === 'critical' ? 'Immediate' : 'Schedule'} physical cash replenishment — projected exhaustion in ${Math.round(proj.cash_exhaustion_minutes)} minutes`,
+				});
+				created++;
+			}
+		}
+
+		// Liquidity alerts per provider
+		for (const pp of proj.provider_projections) {
+			if (pp.exhaustion_minutes === null || pp.exhaustion_minutes >= 60) continue;
+			const existing = hasOpenAlert.get(agent.id, pp.provider_id, pp.provider_id, 'liquidity');
+			if (!existing) {
+				const severity = pp.exhaustion_minutes < 30 ? 'critical' : 'high';
+				const evidence = JSON.stringify({
+					provider: pp.display_name,
+					e_money_balance: pp.e_money_balance,
+					exhaustion_minutes: Math.round(pp.exhaustion_minutes * 10) / 10,
+					confidence: Math.round(pp.confidence * 100) / 100,
+				});
+				createAlert({
+					agent_id: agent.id,
+					provider_id: pp.provider_id,
+					type: 'liquidity',
+					severity,
+					owner_role: 'field_officer',
+					evidence_json: evidence,
+					recommended_action: `${pp.display_name} e-money projected to exhaust in ${Math.round(pp.exhaustion_minutes)} minutes. Consider requesting ${pp.display_name} e-money refill.`,
+				});
+				created++;
+			}
+		}
+
+		// Anomaly alert for stale/missing data
+		if (proj.cash_confidence < 0.4) {
+			const existing = hasOpenAlert.get(agent.id, null, null, 'anomaly');
+			if (!existing) {
+				const evidence = JSON.stringify({
+					confidence: Math.round(proj.cash_confidence * 100) / 100,
+					reason: 'Transaction data is stale or missing — projection may be unreliable',
+				});
+				createAlert({
+					agent_id: agent.id,
+					type: 'anomaly',
+					severity: 'medium',
+					owner_role: 'risk_analyst',
+					evidence_json: evidence,
+					recommended_action: 'Check if agent is still active. Recent transaction data is needed for reliable projection.',
+				});
+				created++;
+			}
+		}
+	}
+
+	return created;
+};
+
 // --- Projection (run-rate math) ---
 
 interface ProjectionResult {
@@ -529,6 +616,6 @@ export {
 	getCashDrawer, upsertCashDrawer,
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
-	getAlerts, createAlert, updateAlertStatus, getAlertHistory,
+	getAlerts, createAlert, updateAlertStatus, getAlertHistory, autoGenerateAlerts,
 	getProjection,
 };

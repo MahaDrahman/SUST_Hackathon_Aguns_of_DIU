@@ -42,6 +42,7 @@ const listAlerts = (req: Request): Promise<object> => api.operations.listAlerts(
 const createNewAlert = (req: Request): Promise<object> => api.operations.createNewAlert(req);
 const updateAlert = (req: Request): Promise<object> => api.operations.updateAlert(req);
 const getAlertAudit = (req: Request): Promise<object> => api.operations.getAlertAudit(req);
+const scanAlerts = (req: Request): Promise<object> => api.operations.scanAlerts(req);
 
 const controllers = {
 	resetConnection,
@@ -53,7 +54,7 @@ const controllers = {
 	getDrawer, setDrawer,
 	listBalances, showLiquidity, listAgentLiquidity, getProjection, setBalance,
 	sendTransaction, listTransactions,
-	listAlerts, createNewAlert, updateAlert, getAlertAudit,
+	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts,
 };
 
 export default controllers;
