@@ -75,12 +75,36 @@ def seed_month(
         (m for m in real["months"] if m["year"] == year and m["month"] == month),
         None,
     )
+    # Extrapolate beyond available data using last known month + growth trend
     if month_row is None:
-        raise ValueError(
-            f"No real month for {year}-{month:02d}; "
-            f"available {real['months'][0]['period']} to "
-            f"{real['months'][-1]['period']}"
-        )
+        last = real["months"][-1]
+        last_ym = (last["year"], last["month"])
+        requested_ym = (year, month)
+        if requested_ym <= last_ym:
+            raise ValueError(
+                f"No real month for {year}-{month:02d}; "
+                f"available {real['months'][0]['period']} to "
+                f"{real['months'][-1]['period']}"
+            )
+        # Months since last known data
+        months_ahead = (year - last["year"]) * 12 + (month - last["month"])
+        growth = 1.0 + 0.005 * months_ahead  # 0.5% monthly growth
+        month_row = {
+            "period": f"{year}-{month:02d} (extrapolated)",
+            "year": year,
+            "month": month,
+            "total_n": last["total_n"] * growth,
+            "cash_in_n": last["cash_in_n"] * growth,
+            "cash_out_n": last["cash_out_n"] * growth,
+            "p2p_n": last["p2p_n"] * growth,
+            "merchant_n": last["merchant_n"] * growth,
+            "g2p_n": last["g2p_n"] * growth,
+            "salary_n": last["salary_n"] * growth,
+            "talktime_n": last["talktime_n"] * growth,
+            "utility_n": last["utility_n"] * growth,
+            "inward_remit_n": last["inward_remit_n"] * growth,
+            "e_money_balance_m": last["e_money_balance_m"] * growth,
+        }
 
     shares = real["shares"]
     monthly_total_txns = month_row["total_n"]
@@ -165,13 +189,16 @@ def seed_month(
         "INSERT INTO balances(agent_id, provider_id, ts, current_balance) VALUES (?, ?, ?, ?)",
         balances,
     )
-    # Provider feeds (daily snapshots instead of every-3-min)
-    for pid in agents_provider_ids:
-        for d_off in range(dim):
-            day = start_date + timedelta(days=d_off)
-            conn.execute(
-                "INSERT INTO provider_feeds VALUES (?, ?)",
-                (pid, day.replace(hour=23, minute=59, second=59).isoformat(sep=" ")),
-            )
+    # Provider feeds (daily snapshots, batch insert)
+    feed_rows = [
+        (pid, day.replace(hour=23, minute=59, second=59).isoformat(sep=" "))
+        for pid in agents_provider_ids
+        for d_off in range(dim)
+        for day in [start_date + timedelta(days=d_off)]
+    ]
+    conn.executemany(
+        "INSERT INTO provider_feeds VALUES (?, ?)",
+        feed_rows,
+    )
     conn.commit()
     return total_written

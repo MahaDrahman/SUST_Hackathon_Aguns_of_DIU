@@ -52,14 +52,16 @@ class _Bar:
 
 def seed(db_path: Path, months: list[tuple[int, int]]) -> int:
     """Seed DAILY transaction data into SQLite. Returns total rows."""
-    from data_access.connection import create_db, get_connection
+    import sqlite3
+
+    from data_access.connection import create_db
     from data_access.synthetic_daily import seed_month
 
     if db_path.exists():
         db_path.unlink()
 
     create_db(str(db_path))
-    conn = get_connection(str(db_path))
+    conn = sqlite3.connect(str(db_path))
     total = 0
 
     print("\nSeeding DAILY data")
