@@ -91,23 +91,7 @@ const reseed = async () => {
 	// Agent 6 (Shamim) — very low
 	insertTx.run(6, 1, 'cash_out', 1000, 'ACC800', new Date(now - 45 * 60000).toISOString().replace('T', ' ').substring(0, 19));
 
-	// Seed sample alerts so the dashboard isn't empty on first load
-	const insertAlert = db.prepare('INSERT INTO alerts (agent_id, provider_id, type, severity, status, owner_role, evidence_json, recommended_action, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
-	const ago = (min: number) => new Date(now - min * 60000).toISOString().replace('T', ' ').substring(0, 19);
-
-	const ev1 = JSON.stringify({ shared_cash: 50000, exhaustion_minutes: 26.2, confidence: 0.9 });
-	insertAlert.run(2, null, 'liquidity', 'high', 'open', 'field_officer', ev1, 'Schedule physical cash replenishment — projected exhaustion in ~26 minutes', ago(5));
-
-	const ev2 = JSON.stringify({ provider: 'bKash', e_money_balance: 1000, exhaustion_minutes: 2.7, confidence: 0.85 });
-	insertAlert.run(2, 1, 'liquidity', 'critical', 'acknowledged', 'field_officer', ev2, 'bKash e-money projected to exhaust in ~3 minutes. Request bKash refill.', ago(10));
-
-	const ev3 = JSON.stringify({ shared_cash: 75000, exhaustion_minutes: 12.4, confidence: 0.95 });
-	insertAlert.run(5, null, 'liquidity', 'critical', 'open', 'field_officer', ev3, 'Immediate cash replenishment needed — projected exhaustion in ~12 minutes', ago(3));
-
-	const ev4 = JSON.stringify({ reason: 'Repeated near-identical amounts from small account set', tx_count: 6, avg_amount: 7200 });
-	insertAlert.run(5, 1, 'anomaly', 'medium', 'escalated', 'risk_analyst', ev4, 'Review recent bKash transactions before authorizing large cash replenishment', ago(15));
-
-	console.log(colors.green('Reseeded with 5 agents + fresh transactions + sample alerts'));
+	console.log(colors.green('Reseeded with 5 agents + fresh transactions'));
 };
 
 reseed().catch(console.error);
