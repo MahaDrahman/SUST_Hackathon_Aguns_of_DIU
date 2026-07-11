@@ -1,0 +1,32 @@
+# Local development artifacts that should never be committed.
+# Per-service .gitignore files live alongside each service's package.json.
+
+# Dev tooling state (cortexkit, slim)
+.cortexkit/
+.slim/
+data/
+
+# Empty root-level npm artifacts (services have their own package.json)
+package-lock.json
+
+# Local DB files at the repo root (backend already ignores its own)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node / Python / misc
+node_modules/
+__pycache__/
+.venv/
+*.pyc
+dist/
+out-tsc/
+.env
+.env.local

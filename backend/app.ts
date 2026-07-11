@@ -11,7 +11,10 @@ import indexRoute from './routes/index'
 import operationRoutes from './routes/operations';
 
 import errorHandler from './middlewares/error-handler';
-import { init as initDb } from './db';
+import { init as initDb, getDb } from './db';
+import { aiClient } from './apis/ai-client';
+import { initAiShadow } from './apis/ai-shadow';
+import { setDegraded, isDegraded } from './middlewares/degraded-mode';
 
 const app = express();
 
@@ -30,8 +33,36 @@ app.use(errorHandler);
 
 const PORT = process.env.port || 3000;
 
-app.listen(PORT, () => {
+void (async () => {
 	console.log(colors.yellow('Starting Backend...'));
 	initDb();
-	console.log(colors.green(`Server started on port ${PORT}`));
-});
+	// Bring up the AI shadow DB (idempotent — applies schema and one-shot
+	// backfill if it's the first boot). The shadow DB is the bridge that
+	// translates backend's row schema into the schema the AI service expects.
+	try {
+		initAiShadow(getDb());
+		console.log(colors.green('AI shadow DB ready'));
+	} catch (e: any) {
+		console.warn(colors.yellow('AI shadow DB init failed:'), e?.message || e);
+	}
+	// Probe the AI microservice and load provider ID maps. If the AI service
+	// is unreachable, fall back to local math in all schema queries.
+	try {
+		await aiClient.loadIdMaps();
+		const h = await aiClient.healthCheck();
+		if (h) {
+			setDegraded(!h.db_reachable);
+			console.log(colors.green(`AI service reachable (db_reachable=${h.db_reachable}, providers=${h.known_providers.join(',')})`));
+		} else {
+			setDegraded(true);
+			console.warn(colors.yellow('AI service unreachable — degraded mode active, local fallbacks will be used'));
+		}
+	} catch (e: any) {
+		setDegraded(true);
+		console.warn(colors.yellow('AI service health check threw — degraded mode active:'), e?.message || e);
+	}
+	app.listen(PORT, () => {
+		console.log(colors.green(`Server started on port ${PORT} (ai=${isDegraded() ? 'down' : 'up'})`));
+	});
+})();
+

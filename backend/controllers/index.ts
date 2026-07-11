@@ -45,6 +45,12 @@ const getAlertAudit = (req: Request): Promise<object> => api.operations.getAlert
 const scanAlerts = (req: Request): Promise<object> => api.operations.scanAlerts(req);
 const markAlertSeen = (req: Request): Promise<object> => api.operations.markAlertSeen(req);
 
+// AI proxy endpoints
+const getForecast = (req: Request): Promise<object> => api.operations.getForecast(req);
+const getAnomalies = (req: Request): Promise<object> => api.operations.getAnomalies(req);
+const narrate = (req: Request): Promise<object> => api.operations.narrate(req);
+const getDataQuality = (req: Request): Promise<object> => api.operations.getDataQuality(req);
+
 const controllers = {
 	resetConnection,
 	ping,
@@ -56,6 +62,7 @@ const controllers = {
 	listBalances, showLiquidity, listAgentLiquidity, getProjection, setBalance,
 	sendTransaction, listTransactions,
 	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen,
+	getForecast, getAnomalies, narrate, getDataQuality,
 };
 
 export default controllers;

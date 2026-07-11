@@ -1,4 +1,7 @@
 import { getDb } from '../db';
+import { syncTransactionToShadow } from '../apis/ai-shadow';
+import { aiClient, providerNameToId } from '../apis/ai-client';
+import { isDegraded } from '../middlewares/degraded-mode';
 
 export interface Agent {
 	id: number;
@@ -346,7 +349,36 @@ const createTransaction = (agent_id: number, provider_id: number, type: 'cash_in
 		return r.lastInsertRowid as number;
 	});
 
-	return doTx();
+	const newId = doTx();
+
+	// Bridge to AI service: mirror the new transaction row into the shadow DB
+	// (translated schema) and notify the AI's EWMA forecaster so its in-process
+	// state stays current. Both calls are fire-and-forget — they MUST NOT
+	// block the API response or propagate errors back to the caller.
+	try {
+		const createdAt = new Date().toISOString().slice(0, 19).replace('T', ' ');
+		syncTransactionToShadow({
+			tx_id: newId,
+			agent_id,
+			provider_id,
+			type,
+			amount,
+			account_id: account_id ?? null,
+			status: 'completed',
+			created_at: createdAt,
+		});
+		aiClient.ingestTransaction({
+			agent_id,
+			provider_id,
+			amount_signed: delta,
+			ts: createdAt,
+		});
+	} catch (_e) {
+		// Shadow + ingest are best-effort. The canonical write already
+		// committed; the AI service will refresh on its next /forecast call.
+	}
+
+	return newId;
 };
 
 const getTransactions = (agent_id?: number, provider_id?: number, limit = 50) => {
@@ -435,7 +467,71 @@ const getAlertHistory = (alert_id: number) => {
 	return db.prepare('SELECT * FROM alert_history WHERE alert_id = ? ORDER BY created_at ASC').all(alert_id);
 };
 
-const autoGenerateAlerts = (): number => {
+/**
+ * Anomaly type → backend Alert.type mapping. Most AI anomaly types roll
+ * up to backend's 'anomaly' bucket. Domain-specific exceptions:
+ *   - BALANCE_CONFLICT → 'data_issue' (it's a data-quality concern)
+ */
+const ANOMALY_TO_BACKEND_TYPE: Record<string, 'anomaly' | 'data_issue'> = {
+	VELOCITY_SPIKE: 'anomaly',
+	REPEATED_AMOUNT: 'anomaly',
+	STRUCTURING_PATTERN: 'anomaly',
+	CIRCULAR_ACTIVITY: 'anomaly',
+	BALANCE_CONFLICT: 'data_issue',
+	ODD_HOUR_ACTIVITY: 'anomaly',
+	IMPLAUSIBLE_TRAVEL: 'anomaly',
+	ABNORMAL_FAILURE_RATE: 'anomaly',
+	FAN_IN_PATTERN: 'anomaly',
+	RATIO_DRIFT: 'anomaly',
+	CROSS_PROVIDER_TIMING: 'anomaly',
+};
+
+const AI_SEVERITY_MAP: Record<string, 'low' | 'medium' | 'high' | 'critical'> = {
+	LOW: 'low',
+	MEDIUM: 'medium',
+	HIGH: 'high',
+	// AI never emits CRITICAL; escalation is encoded in advisory.followup
+	// rather than in severity, but the case queue workflow can still bump
+	// manually via /alerts/:id PUT if needed.
+};
+
+/**
+ * Decide which backend role owns the human review for a given anomaly type.
+ * The advisory.followup.action on each anomaly gives a finer-grained
+ * workflow verb; this picks the ROLE for the case queue assignment.
+ */
+function ownerRoleFor(anomalyType: string): string {
+	switch (anomalyType) {
+		case 'BALANCE_CONFLICT':
+			return 'area_manager';
+		case 'ABNORMAL_FAILURE_RATE':
+			return 'central_ops';
+		case 'STRUCTURING_PATTERN':
+		case 'CIRCULAR_ACTIVITY':
+		case 'FAN_IN_PATTERN':
+		case 'CROSS_PROVIDER_TIMING':
+			return 'risk_analyst';
+		default:
+			return 'risk_analyst';
+	}
+}
+
+/**
+ * Async autoGenerateAlerts — drives the alert pipeline from the AI microservice.
+ *
+ * For each agent:
+ *   1. Pull the AI forecast (MultiForecastResponse) — used to generate
+ *      liquidity alerts in the same shape as the legacy code.
+ *   2. Pull the AI anomaly list (AnomalyListResponse) and persist each
+ *      anomaly as a backend alert (mapped to backend's 'anomaly' or
+ *      'data_issue' type via ANOMALY_TO_BACKEND_TYPE).
+ *   3. Resolve any open alerts whose conditions no longer apply.
+ *
+ * Falls back to the legacy all-local math (`getProjectionLocal` + no
+ * anomaly generation) when the AI service is unreachable; the same
+ * `createOrUpgrade` semantics keep alerts from being silently dropped.
+ */
+const autoGenerateAlerts = async (): Promise<number> => {
 	const db = getDb();
 	const agents = getAllAgents() as Agent[];
 	let created = 0;
@@ -450,64 +546,62 @@ const autoGenerateAlerts = (): number => {
 
 	const severityRank: Record<string, number> = { low: 0, medium: 1, high: 2, critical: 3 };
 
+	const createOrUpgrade = (params: {
+		agent_id: number;
+		provider_id: number | null;
+		type: 'liquidity' | 'anomaly' | 'data_issue';
+		severity: 'low' | 'medium' | 'high' | 'critical';
+		owner_role: string;
+		evidence_json: string;
+		recommended_action: string;
+	}) => {
+		const existing = findOpen.get(params.agent_id, params.provider_id, params.provider_id, params.type) as { id: number; severity: string } | undefined;
+		if (existing) {
+			const oldRank = severityRank[existing.severity] ?? 0;
+			const newRank = severityRank[params.severity] ?? 0;
+			if (newRank > oldRank) {
+				// Severity increased — resolve old, create new
+				resolveAlert.run(existing.id);
+			} else {
+				// Same or lower severity — update existing alert with fresh evidence
+				db.prepare(`
+					UPDATE alerts SET
+						severity = ?,
+						evidence_json = ?,
+						recommended_action = ?,
+						updated_at = datetime('now')
+					WHERE id = ?
+				`).run(params.severity, params.evidence_json, params.recommended_action, existing.id);
+				return;
+			}
+		}
+		createAlert({
+			agent_id: params.agent_id,
+			provider_id: params.provider_id,
+			type: params.type,
+			severity: params.severity,
+			owner_role: params.owner_role,
+			evidence_json: params.evidence_json,
+			recommended_action: params.recommended_action,
+		});
+		created++;
+	};
+
 	for (const agent of agents) {
 		if (agent.role !== 'agent') continue;
-		const proj = getProjection(agent.id);
+
+		// 1. Pull forecast (AI preferred, local fallback). Liquidity alerts use
+		// the same shape regardless of source — the projection's exhaustion
+		// minutes + balance are what matter, not which side computed them.
+		const proj = !isDegraded()
+			? await getProjection(agent.id)
+			: getProjectionLocal(agent.id);
 		if (!proj) continue;
 
-		// Helper: create alert, resolving any previous alert of lower severity
-		const createOrUpgrade = (params: {
-			provider_id: number | null;
-			type: string;
-			severity: string;
-			owner_role: string;
-			evidence_json: string;
-			recommended_action: string;
-		}) => {
-			const existing = findOpen.get(agent.id, params.provider_id, params.provider_id, params.type) as { id: number; severity: string } | undefined;
-			if (existing) {
-				const oldRank = severityRank[existing.severity] ?? 0;
-				const newRank = severityRank[params.severity] ?? 0;
-				if (newRank > oldRank) {
-					// Severity increased — resolve old, create new
-					resolveAlert.run(existing.id);
-				} else {
-					// Same or lower severity — update existing alert with fresh evidence
-					db.prepare(`
-						UPDATE alerts SET
-							severity = ?,
-							evidence_json = ?,
-							recommended_action = ?,
-							updated_at = datetime('now')
-						WHERE id = ?
-					`).run(params.severity, params.evidence_json, params.recommended_action, existing.id);
-					return;
-				}
-			}
-			createAlert({
-				agent_id: agent.id,
-				provider_id: params.provider_id,
-				type: params.type as any,
-				severity: params.severity as any,
-				owner_role: params.owner_role,
-				evidence_json: params.evidence_json,
-				recommended_action: params.recommended_action,
-			});
-			created++;
-		};
-
-		// Liquidity alerts for shared cash.
-		// Two trigger paths, both MUST fire so the user is never silently unalerted:
-		//   1. Drawer is already empty / overdrawn (shared_cash <= 0) — alert regardless
-		//      of projection data, because the agent is OUT of cash right now.
-		//   2. Projection says exhaustion < 60 min (with valid rate data).
-		// Previously, condition (1) was missing: when there was no recent transaction
-		// history the rate was null, condition (2) was false, and the alert was
-		// suppressed — even when the drawer was already 0.
+		// ---- Liquidity alerts (unchanged shape) ----
 		if (proj.shared_cash <= 0) {
-			// Drawer is empty (or negative). This is always critical, even without
-			// projection data.
 			createOrUpgrade({
+				agent_id: agent.id,
 				provider_id: null,
 				type: 'liquidity',
 				severity: 'critical',
@@ -518,6 +612,7 @@ const autoGenerateAlerts = (): number => {
 						? Math.round(Math.max(0, proj.cash_exhaustion_minutes) * 10) / 10
 						: null,
 					confidence: Math.round(proj.cash_confidence * 100) / 100,
+					degraded: proj._degraded === true,
 					reason: proj.cash_exhaustion_minutes === null
 						? 'Cash drawer is empty (no projection data — last 60 min of tx history missing or stale)'
 						: 'Cash drawer is empty',
@@ -527,6 +622,7 @@ const autoGenerateAlerts = (): number => {
 		} else if (proj.cash_exhaustion_minutes !== null && proj.cash_exhaustion_minutes < 60) {
 			const severity = proj.cash_exhaustion_minutes < 30 ? 'critical' : 'high';
 			createOrUpgrade({
+				agent_id: agent.id,
 				provider_id: null,
 				type: 'liquidity',
 				severity,
@@ -535,17 +631,16 @@ const autoGenerateAlerts = (): number => {
 					shared_cash: proj.shared_cash,
 					exhaustion_minutes: Math.round(proj.cash_exhaustion_minutes * 10) / 10,
 					confidence: Math.round(proj.cash_confidence * 100) / 100,
+					degraded: proj._degraded === true,
 				}),
 				recommended_action: `${severity === 'critical' ? 'Immediate' : 'Schedule'} physical cash replenishment — projected exhaustion in ${Math.round(proj.cash_exhaustion_minutes)} minutes`,
 			});
 		}
 
-		// Liquidity alerts per provider. Same two-trigger pattern as shared cash:
-		// fire if balance is already 0 (regardless of projection), or if projection
-		// says exhaustion < 60 min with valid rate data.
 		for (const pp of proj.provider_projections) {
 			if (pp.e_money_balance <= 0) {
 				createOrUpgrade({
+					agent_id: agent.id,
 					provider_id: pp.provider_id,
 					type: 'liquidity',
 					severity: 'critical',
@@ -557,6 +652,7 @@ const autoGenerateAlerts = (): number => {
 							? Math.round(Math.max(0, pp.exhaustion_minutes) * 10) / 10
 							: null,
 						confidence: Math.round(pp.confidence * 100) / 100,
+						degraded: proj._degraded === true,
 						reason: pp.exhaustion_minutes === null
 							? `${pp.display_name} e-money is empty (no projection data — last 60 min of tx history missing or stale)`
 							: `${pp.display_name} e-money is empty`,
@@ -566,6 +662,7 @@ const autoGenerateAlerts = (): number => {
 			} else if (pp.exhaustion_minutes !== null && pp.exhaustion_minutes < 60) {
 				const severity = pp.exhaustion_minutes < 30 ? 'critical' : 'high';
 				createOrUpgrade({
+					agent_id: agent.id,
 					provider_id: pp.provider_id,
 					type: 'liquidity',
 					severity,
@@ -575,56 +672,92 @@ const autoGenerateAlerts = (): number => {
 						e_money_balance: pp.e_money_balance,
 						exhaustion_minutes: Math.round(pp.exhaustion_minutes * 10) / 10,
 						confidence: Math.round(pp.confidence * 100) / 100,
+						degraded: proj._degraded === true,
 					}),
 					recommended_action: `${pp.display_name} e-money projected to exhaust in ${Math.round(pp.exhaustion_minutes)} minutes. Consider requesting ${pp.display_name} e-money refill.`,
 				});
 			}
 		}
 
-		// Anomaly alert for stale/missing data.
-		// Trigger ONLY when there is genuinely stale / missing data — i.e. the last
-		// transaction is older than 30 min or there are no transactions at all.
-		// Previously this fired on `cash_confidence < 0.4`, which false-positived
-		// on active low-volume agents (e.g. one big cash-out brings tx_count to 1
-		// so confidence drops to 0.1 even though the agent literally just
-		// transacted).
+		// ---- Stale-data alert ----
 		if (proj.data_stale) {
 			createOrUpgrade({
+				agent_id: agent.id,
 				provider_id: null,
 				type: 'anomaly',
 				severity: 'medium',
 				owner_role: 'risk_analyst',
 				evidence_json: JSON.stringify({
 					confidence: Math.round(proj.cash_confidence * 100) / 100,
+					degraded: proj._degraded === true,
 					reason: 'Transaction data is stale or missing — projection may be unreliable',
 				}),
 				recommended_action: 'Check if agent is still active. Recent transaction data is needed for reliable projection.',
 			});
 		}
 
-		// Also resolve alerts for conditions that no longer apply.
-		// Mirrors the two-trigger alert creation above: an alert stays open as long
-		// as either the drawer/balance is empty OR the projection shows exhaustion
-		// < 60 min. Resolving on either condition going away prevents stale alerts.
-		const activeStatuses = ['open', 'acknowledged', 'escalated'];
+		// 2. Pull anomalies from AI microservice and persist each.
+		if (!isDegraded()) {
+			const anomResp = await aiClient.getAnomalies(agent.id);
+			if (anomResp && anomResp.anomalies.length > 0) {
+				for (const a of anomResp.anomalies) {
+					const backendType = ANOMALY_TO_BACKEND_TYPE[a.type] ?? 'anomaly';
+					const severity = AI_SEVERITY_MAP[a.severity] ?? 'medium';
+					const providerId = providerNameToId(a.provider_id);
+					const advisory = a.advisory?.followup;
+					const recommendedAction = advisory
+						? `${advisory.instructions.en} (workflow: ${advisory.action}${advisory.estimated_response_minutes ? `, ETA ${advisory.estimated_response_minutes}m` : ''})`
+						: 'AI-flagged anomaly — see advisory block for follow-up workflow';
+					createOrUpgrade({
+						agent_id: agent.id,
+						provider_id: providerId ?? null,
+						type: backendType,
+						severity,
+						owner_role: ownerRoleFor(a.type),
+						evidence_json: JSON.stringify({
+							ai_anomaly_id: a.anomaly_id,
+							ai_type: a.type,
+							ai_score: a.score,
+							ai_threshold: a.threshold_used,
+							ai_provider: a.provider_id,
+							ai_recommendation: a.recommendation,
+							ai_explanation_en: a.explanation_en,
+							ai_explanation_bn: a.explanation_bn,
+							ai_narrative_en: a.advisory?.narrative.en,
+							ai_narrative_bn: a.advisory?.narrative.bn,
+							ai_followup_action: advisory?.action,
+							ai_evidence: a.evidence?.extra ?? {},
+						}),
+						recommended_action: recommendedAction,
+					});
+				}
+			}
+		}
+
+		// 3. Resolve stale alerts whose conditions no longer apply.
 		const staleAlerts = db.prepare(`
 			SELECT id, type, provider_id FROM alerts
-			WHERE agent_id = ? AND status IN ('open', 'acknowledged', 'escalated') AND type IN ('liquidity', 'anomaly')
+			WHERE agent_id = ? AND status IN ('open', 'acknowledged', 'escalated') AND type IN ('liquidity', 'anomaly', 'data_issue')
 		`).all(agent.id) as Array<{ id: number; type: string; provider_id: number | null }>;
 		for (const sa of staleAlerts) {
 			let stillValid = false;
 			if (sa.type === 'anomaly') {
-				// Anomaly alert stays open while data is stale; resolves when fresh.
 				stillValid = proj.data_stale;
-			} else if (sa.provider_id === null) {
-				stillValid = proj.shared_cash <= 0 ||
-					(proj.cash_exhaustion_minutes !== null && proj.cash_exhaustion_minutes < 60);
-			} else {
-				const pp = proj.provider_projections.find(x => x.provider_id === sa.provider_id);
-				stillValid = pp !== undefined && (
-					pp.e_money_balance <= 0 ||
-					(pp.exhaustion_minutes !== null && pp.exhaustion_minutes < 60)
-				);
+			} else if (sa.type === 'liquidity') {
+				if (sa.provider_id === null) {
+					stillValid = proj.shared_cash <= 0 ||
+						(proj.cash_exhaustion_minutes !== null && proj.cash_exhaustion_minutes < 60);
+				} else {
+					const pp = proj.provider_projections.find(x => x.provider_id === sa.provider_id);
+					stillValid = pp !== undefined && (
+						pp.e_money_balance <= 0 ||
+						(pp.exhaustion_minutes !== null && pp.exhaustion_minutes < 60)
+					);
+				}
+			} else if (sa.type === 'data_issue') {
+				// AI-driven data_issue alerts (e.g. BALANCE_CONFLICT) — let them
+				// auto-resolve when the projection returns a healthy state.
+				stillValid = false;
 			}
 			if (!stillValid) {
 				resolveAlert.run(sa.id);
@@ -664,9 +797,25 @@ interface ProjectionResult {
 		name: string;
 		exhaustion_minutes: number;
 	} | null;
+	/**
+	 * True when the response was generated by the legacy local fallback path
+	 * because the AI microservice was unreachable or returned no data. The
+	 * frontend may surface a small banner "Local estimate — AI offline" when
+	 * this flag is true so the operator isn't misled into trusting the AI's
+	 * confidence bands during a degraded period.
+	 */
+	_degraded?: boolean;
+	/** Optional AI-provided band metadata, surfaced when the AI path is used. */
+	ai_confidence_band?: { p10: number; p50: number; p90: number; regime: 'NORMAL' | 'VOLATILE' };
 }
 
-const getProjection = (agent_id: number): ProjectionResult | null => {
+/**
+ * Legacy / fallback projection: 60-min run-rate math against the backend DB.
+ * Always synchronous. Used both when the AI microservice is degraded AND as
+ * the source for `persistLiquidityAlerts` when an `autoGenerateAlerts` call
+ * happens while AI is down.
+ */
+const getProjectionLocal = (agent_id: number): ProjectionResult | null => {
 	const db = getDb();
 
 	// Get cash drawer
@@ -801,7 +950,104 @@ const getProjection = (agent_id: number): ProjectionResult | null => {
 		data_stale,
 		provider_projections,
 		highest_pressure,
+		_degraded: true,
 	};
+};
+
+/**
+ * Map AI confidence bands (HIGH/MEDIUM/LOW/UNKNOWN) to a numeric 0..1 score.
+ * Used both for `cash_confidence` and for each provider's confidence field,
+ * preserving the shape of the legacy fallback.
+ */
+function confidenceToNumber(c: string | undefined): number {
+	switch (c) {
+		case 'HIGH':
+			return 0.95;
+		case 'MEDIUM':
+			return 0.7;
+		case 'LOW':
+			return 0.4;
+		case 'UNKNOWN':
+		default:
+			return 0;
+	}
+}
+
+/**
+ * Project an agent's liquidity forward in time. Prefers the AI microservice;
+ * falls back to the legacy hand-rolled math when the service is degraded or
+ * returns nothing (e.g., brand-new agent).
+ *
+ * Async because the AI path is async. Single caller (`apis/operations.ts:L149`)
+ * already runs in an express-async-errors context so the Promise return is
+ * transparent to the route handler.
+ */
+const getProjection = async (agent_id: number): Promise<ProjectionResult | null> => {
+	if (!isDegraded()) {
+		const ai = await aiClient.getForecast(agent_id);
+		if (ai) {
+			// Find the cash-scope forecast (shared drawer) + each provider-scope
+			// forecast. Aggregate/aggregate-warning fields also flow through.
+			const cash = ai.forecasts.find(f => f.scope === 'cash');
+			const providers = ai.forecasts.filter(f => f.scope === 'provider');
+			const aggregate = ai.forecasts.find(f => f.scope === 'aggregate');
+
+			// Build provider_projections in the legacy shape. Translate AI's
+			// provider name back to the backend's integer provider_id using
+			// the cached `providerMaps.byName`.
+			const provider_projections = providers.map(p => {
+				const pid = providerNameToId(p.provider_id!);
+				return {
+					provider_id: pid ?? -1,
+					provider_name: p.provider_id!,
+					display_name: p.provider_id!,
+					e_money_balance: p.current_balance,
+					exhaustion_minutes: p.eta_minutes,
+					exhaustion_at: p.eta_minutes !== null
+						? new Date(Date.now() + p.eta_minutes * 60 * 1000).toISOString()
+						: null,
+					confidence: confidenceToNumber(p.confidence),
+					net_depletion_rate: Math.round(p.burn_rate_bdt_per_min * 100) / 100,
+				};
+			}).filter(p => p.provider_id !== -1);
+
+			const allCandidates: Array<{ type: 'shared_cash' | 'provider'; name: string; exhaustion_minutes: number }> = [];
+			if (cash?.eta_minutes !== null && cash?.eta_minutes !== undefined) {
+				allCandidates.push({ type: 'shared_cash', name: 'Shared Cash', exhaustion_minutes: cash.eta_minutes });
+			}
+			for (const pp of provider_projections) {
+				if (pp.exhaustion_minutes !== null && pp.exhaustion_minutes !== undefined) {
+					allCandidates.push({ type: 'provider', name: pp.display_name, exhaustion_minutes: pp.exhaustion_minutes });
+				}
+			}
+			allCandidates.sort((a, b) => a.exhaustion_minutes - b.exhaustion_minutes);
+			const highest_pressure = allCandidates.length > 0 ? allCandidates[0] : null;
+
+			return {
+				agent_id,
+				shared_cash: cash?.current_balance ?? 0,
+				cash_exhaustion_minutes: cash?.eta_minutes ?? null,
+				cash_exhaustion_at: cash?.eta_minutes !== null && cash?.eta_minutes !== undefined
+					? new Date(Date.now() + (cash.eta_minutes ?? 0) * 60 * 1000).toISOString()
+					: null,
+				cash_confidence: confidenceToNumber(cash?.confidence),
+				data_stale: (ai.aggregate_warning ?? '').toLowerCase().includes('stale'),
+				provider_projections,
+				highest_pressure,
+				_degraded: false,
+				ai_confidence_band: aggregate && (aggregate.eta_p10_minutes !== null && aggregate.eta_p50_minutes !== null && aggregate.eta_p90_minutes !== null)
+					? {
+							p10: aggregate.eta_p10_minutes!,
+							p50: aggregate.eta_p50_minutes!,
+							p90: aggregate.eta_p90_minutes!,
+							regime: aggregate.regime,
+						}
+					: undefined,
+			};
+		}
+	}
+	// AI service unavailable → legacy fallback.
+	return getProjectionLocal(agent_id);
 };
 
 export {

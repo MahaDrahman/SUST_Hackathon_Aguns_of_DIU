@@ -63,6 +63,61 @@ router.get('/agents/:agentId/projection', async (req: express.Request, res: expr
 	}
 });
 
+// --- AI proxy endpoints ---
+// Return the raw AI service response. 503 with code=AI_DOWN when AI is degraded.
+
+router.get('/agents/:agentId/forecast', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.getForecast(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		if (e.body) {
+			res.status(e.status || 503).json(e.body);
+			return;
+		}
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
+router.get('/agents/:agentId/anomalies', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.getAnomalies(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		if (e.body) {
+			res.status(e.status || 503).json(e.body);
+			return;
+		}
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
+router.post('/agents/:agentId/narrate', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.narrate(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		if (e.body) {
+			res.status(e.status || 503).json(e.body);
+			return;
+		}
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
+router.get('/data-quality', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.getDataQuality(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		if (e.body) {
+			res.status(e.status || 503).json(e.body);
+			return;
+		}
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
 // Liquidity (read for simulation + admin)
 router.get('/agents/liquidity', async (req: express.Request, res: express.Response) => {
 	try {

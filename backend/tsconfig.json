@@ -10,7 +10,8 @@
     "rootDir": "./",
     "baseUrl": "./",
     "lib": ["ES6", "DOM"],
+    "types": ["node"]
   },
   "include": ["**/*.ts"],
-  "exclude": ["node_modules"],
+  "exclude": ["node_modules", "tests/**"],
 }

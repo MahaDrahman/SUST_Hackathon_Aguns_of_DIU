@@ -1,5 +1,5 @@
 import express from 'express';
-import { BadRequest, NotFound } from 'http-errors';
+import { BadRequest, NotFound, ServiceUnavailable } from 'http-errors';
 import {
 	getAllProviders, createProvider,
 	getCashDrawer, upsertCashDrawer,
@@ -8,6 +8,8 @@ import {
 	getAlerts, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
 	getAgentById, getProjection,
 } from '../schemas';
+import { aiClient } from './ai-client';
+import { isDegraded } from '../middlewares/degraded-mode';
 
 // --- Providers ---
 
@@ -80,7 +82,7 @@ const sendTransaction = async (req: express.Request): Promise<object> => {
 		}
 		throw e;
 	}
-	autoGenerateAlerts();
+	await autoGenerateAlerts();
 	return { id };
 };
 
@@ -130,7 +132,7 @@ const getAlertAudit = async (req: express.Request): Promise<object> => {
 };
 
 const scanAlerts = async (_req: express.Request): Promise<object> => {
-	const count = autoGenerateAlerts();
+	const count = await autoGenerateAlerts();
 	return { created: count };
 };
 
@@ -146,9 +148,62 @@ const markAlertSeenHandler = async (req: express.Request): Promise<object> => {
 
 const getProjectionHandler = async (req: express.Request): Promise<object> => {
 	const agent_id = parseInt(req.params.agentId);
-	const projection = getProjection(agent_id);
+	const projection = await getProjection(agent_id);
 	if (!projection) throw new NotFound('Agent not found');
 	return projection;
+};
+
+// --- AI Service proxy endpoints ---
+// These expose the raw AI service responses so the frontend can render the
+// transparency fields (confidence bands, evidence, advisory followup actions).
+// Each handler returns 503 with a clear error code when AI is degraded.
+
+const aiUnavailable = (): Error => {
+	const err = new ServiceUnavailable('AI microservice unavailable');
+	(err as any).code = 'AI_DOWN';
+	(err as any).body = {
+		success: false,
+		error: 'ai_service_unavailable',
+		code: 'AI_DOWN',
+		degraded: true,
+	};
+	return err;
+};
+
+const getForecastHandler = async (req: express.Request): Promise<object> => {
+	if (isDegraded()) throw aiUnavailable();
+	const agent_id = parseInt(req.params.agentId);
+	if (!Number.isFinite(agent_id)) throw new BadRequest('invalid agentId');
+	const provider_id = req.query.provider_id ? parseInt(req.query.provider_id as string) : undefined;
+	const result = await aiClient.getForecast(agent_id, provider_id);
+	if (!result) throw aiUnavailable();
+	return result;
+};
+
+const getAnomaliesHandler = async (req: express.Request): Promise<object> => {
+	if (isDegraded()) throw aiUnavailable();
+	const agent_id = parseInt(req.params.agentId);
+	if (!Number.isFinite(agent_id)) throw new BadRequest('invalid agentId');
+	const provider_id = req.query.provider_id ? parseInt(req.query.provider_id as string) : undefined;
+	const result = await aiClient.getAnomalies(agent_id, provider_id);
+	if (!result) throw aiUnavailable();
+	return result;
+};
+
+const narrateHandler = async (req: express.Request): Promise<object> => {
+	if (isDegraded()) throw aiUnavailable();
+	const { template_key, vars } = req.body || {};
+	if (!template_key) throw new BadRequest('template_key required');
+	const result = await aiClient.narrate(template_key, vars || {});
+	if (!result) throw aiUnavailable();
+	return result;
+};
+
+const getDataQualityHandler = async (_req: express.Request): Promise<object> => {
+	if (isDegraded()) throw aiUnavailable();
+	const result = await aiClient.getDataQuality();
+	if (!result.freshness && !result.conflicts) throw aiUnavailable();
+	return result;
 };
 
 const operationsApi = {
@@ -158,5 +213,10 @@ const operationsApi = {
 	sendTransaction, listTransactions,
 	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen: markAlertSeenHandler,
 	getProjection: getProjectionHandler,
+	// AI proxy endpoints
+	getForecast: getForecastHandler,
+	getAnomalies: getAnomaliesHandler,
+	narrate: narrateHandler,
+	getDataQuality: getDataQualityHandler,
 };
 export default operationsApi;

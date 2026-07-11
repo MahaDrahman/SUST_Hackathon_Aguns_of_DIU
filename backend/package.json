@@ -5,7 +5,8 @@
   "license": "AGPL-3.0-or-later",
   "scripts": {
     "start": "ts-node app.ts",
-    "dev": "nodemon app.ts"
+    "dev": "nodemon app.ts",
+    "verify:ai": "bash scripts/verify-ai-bridge.sh"
   },
   "dependencies": {
     "better-sqlite3": "^12.11.1",
@@ -19,7 +20,7 @@
     "hbs": "^4.2.0",
     "http-errors": "~1.6.3",
     "joi": "^17.13.3",
-    "jsonwebtoken": "^9.0.2",
+    "jsonwebtoken": "^9.0.3",
     "moment": "^2.30.1",
     "moment-timezone": "^0.5.46",
     "mongodb": "^6.12.0",
