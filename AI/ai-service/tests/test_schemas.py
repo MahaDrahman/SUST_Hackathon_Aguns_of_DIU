@@ -64,6 +64,7 @@ def _anomaly(**overrides) -> Anomaly:
 # Gate (a) — Anomaly construction succeeds by default
 # ---------------------------------------------------------------------------
 
+
 class TestAnomalyDefaultConstruction:
     """advisory_only defaults to True and construction succeeds with
     minimal valid kwargs."""
@@ -84,6 +85,7 @@ class TestAnomalyDefaultConstruction:
 # ---------------------------------------------------------------------------
 # Gate (b) — advisory_only=False is rejected
 # ---------------------------------------------------------------------------
+
 
 class TestAdvisoryOnlyInvariant:
     """The safety invariant must be structurally enforced."""
@@ -131,6 +133,7 @@ class TestRecommendationRejectsBlock:
 # Gate (d) — Timestamps reject naive datetimes
 # ---------------------------------------------------------------------------
 
+
 class TestNaiveDatetimeRejection:
     """All AwareDatetime fields reject naive (tzinfo=None) datetimes."""
 
@@ -158,19 +161,23 @@ class TestNaiveDatetimeRejection:
 # Gate (e) — Each Enum value round-trips through JSON
 # ---------------------------------------------------------------------------
 
+
 class TestEnumJsonRoundtrip:
     """All defined Enums must survive serialize-to-JSON then deserialize."""
 
-    @pytest.mark.parametrize("enum_cls", [
-        ProviderEnum,
-        ConfidenceEnum,
-        SeverityEnum,
-        ScopeEnum,
-        RegimeEnum,
-        FeedStatusEnum,
-        AnomalyTypeEnum,
-        RecommendationEnum,
-    ])
+    @pytest.mark.parametrize(
+        "enum_cls",
+        [
+            ProviderEnum,
+            ConfidenceEnum,
+            SeverityEnum,
+            ScopeEnum,
+            RegimeEnum,
+            FeedStatusEnum,
+            AnomalyTypeEnum,
+            RecommendationEnum,
+        ],
+    )
     def test_all_enum_values_roundtrip(self, enum_cls: type[Enum]):
         for member in enum_cls:
             serialized = json.dumps(member.value)
@@ -219,6 +226,7 @@ class TestEnumJsonRoundtrip:
 # Model instantiation smoke tests
 # ---------------------------------------------------------------------------
 
+
 class TestSmokeConstruction:
     """Every model can be constructed with minimal required fields."""
 
@@ -249,6 +257,7 @@ class TestSmokeConstruction:
 
     def test_error_response_constructs(self):
         from models.schemas import ErrorResponse
+
         err = ErrorResponse(error="bad thing", code="ERR_001")
         assert err.error == "bad thing"
         assert err.detail is None
