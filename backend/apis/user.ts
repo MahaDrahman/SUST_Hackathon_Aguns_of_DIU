@@ -10,7 +10,8 @@ const login = async (req: express.Request): Promise<object> => {
 	const db = getDb();
 
 	try {
-		const user = db.prepare('SELECT * FROM agents WHERE phone = ?').get(req.body.phoneNumber) as any;
+		const phone = req.body.phoneNumber || req.body.phone;
+		const user = db.prepare('SELECT * FROM agents WHERE phone = ?').get(phone) as any;
 
 		if (!user) {
 			throw new NotFound('User not found');
@@ -28,13 +29,23 @@ const login = async (req: express.Request): Promise<object> => {
 			throw new Error('Secret not found');
 		}
 
-		const sign: string = jwt.sign({ username: user.phone }, secret, { expiresIn: '1d' });
+		const payload = { id: user.id, phone: user.phone, role: user.role };
+		const token: string = jwt.sign(payload, secret, { expiresIn: '1d' });
 
-		if (!sign) {
+		if (!token) {
 			throw new InternalServerError('Failed to generate token');
 		}
 
-		return { token: sign };
+		return {
+			token,
+			user: {
+				id: user.id,
+				name: user.name,
+				phone: user.phone,
+				role: user.role,
+				area: user.area,
+			},
+		};
 	} catch (e) {
 		console.error(colors.red('Failed to login'), e);
 		throw e;
@@ -49,10 +60,11 @@ const register = async (req: express.Request): Promise<object> => {
 		throw new BadRequest('User already exists');
 	}
 
-	const password: string = await utils.hashPassword(req.body.password);
+	const hashedPassword: string = await utils.hashPassword(req.body.password);
+	const role: string = req.body.role || 'agent';
 	const result = db.prepare(
-		'INSERT INTO agents (name, phone) VALUES (?, ?)'
-	).run(req.body.name, req.body.phoneNumber);
+		'INSERT INTO agents (name, phone, password, role) VALUES (?, ?, ?, ?)'
+	).run(req.body.name, req.body.phoneNumber, hashedPassword, role);
 
 	return { id: result.lastInsertRowid };
 };

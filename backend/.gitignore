@@ -12,3 +12,7 @@ yarn-error.log*
 
 .idea
 .env
+dist/
+*.db
+*.db-shm
+*.db-wal

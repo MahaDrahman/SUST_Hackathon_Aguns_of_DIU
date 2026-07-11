@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import colors from 'colors';
 import path from 'path';
 
-const DB_PATH = path.join(__dirname, '..', '..', '..', 'hackathon.db');
+const DB_PATH = process.env.DB_PATH || path.join(__dirname, '..', '..', 'hackathon.db');
 
 let db: Database.Database;
 
@@ -15,8 +15,20 @@ const init = (): void => {
 		CREATE TABLE IF NOT EXISTS agents (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			name TEXT NOT NULL,
+			phone TEXT UNIQUE NOT NULL,
+			password TEXT NOT NULL DEFAULT '',
+			role TEXT NOT NULL DEFAULT 'agent' CHECK(role IN ('admin', 'agent', 'field_officer', 'area_manager', 'central_ops', 'risk_analyst', 'customer')),
 			area TEXT,
-			phone TEXT,
+			created_at TEXT DEFAULT (datetime('now'))
+		);
+
+		CREATE TABLE IF NOT EXISTS alert_history (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			alert_id INTEGER NOT NULL REFERENCES alerts(id),
+			action TEXT NOT NULL,
+			actor_role TEXT,
+			actor_name TEXT,
+			note TEXT,
 			created_at TEXT DEFAULT (datetime('now'))
 		);
 
@@ -69,6 +81,22 @@ const init = (): void => {
 			updated_at TEXT DEFAULT (datetime('now'))
 		);
 	`);
+
+	// Migrations for existing databases
+	try {
+		db.exec(`ALTER TABLE agents ADD COLUMN password TEXT NOT NULL DEFAULT ''`);
+	} catch { /* column may already exist */ }
+	try {
+		db.exec(`ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT 'agent'`);
+	} catch { /* column may already exist */ }
+	// Alert seen-tracking: marks whether the alert has been viewed. Alerts are
+	// never deleted; the active dashboard just filters `seen = 0` for "unseen".
+	try {
+		db.exec(`ALTER TABLE alerts ADD COLUMN seen INTEGER NOT NULL DEFAULT 0`);
+	} catch { /* column may already exist */ }
+	try {
+		db.exec(`ALTER TABLE alerts ADD COLUMN seen_at TEXT`);
+	} catch { /* column may already exist */ }
 
 	console.log(colors.green(`SQLite database ready at ${DB_PATH}`));
 };

@@ -8,6 +8,8 @@ import * as process from 'node:process';
 require('dotenv').config({ path: '.env' });
 
 import indexRoute from './routes/index'
+import operationRoutes from './routes/operations';
+
 import errorHandler from './middlewares/error-handler';
 import { init as initDb } from './db';
 
@@ -18,6 +20,7 @@ app.use(bodyParser.urlencoded({ extended: true }));
 app.use(bodyParser.json());
 
 app.use('/', indexRoute.router);
+app.use('/api/providers', operationRoutes.router);
 
 app.use((_req: any, _res: any, next: (_arg0: any) => void) => {
 	next(createError(404, 'Not found'));
