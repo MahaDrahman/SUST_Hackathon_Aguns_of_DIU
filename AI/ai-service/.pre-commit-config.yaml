@@ -14,6 +14,11 @@ repos:
           AI/ai-service/models AI/ai-service/templates
           AI/ai-service/data_access AI/ai-service/calendars
           AI/ai-service/metrics 2>/dev/null || true);
+          # docs/ is intentionally not scanned: the docs that describe the
+          # refusal policy must mention the forbidden words. The schema-level
+          # guard (tests/test_schemas.py + tests/test_anomaly_abc.py) plus
+          # tests/smoke/test_scenario_b_composite_anomaly.py enforce the
+          # actual code/template audit.
           if [ -n "$matches" ]; then
           printf "%s\nForbidden safety wording detected.\n" "$matches";
           exit 1;

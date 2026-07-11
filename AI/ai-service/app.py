@@ -1,7 +1,11 @@
 # app.py
+import logging
+import sqlite3
+
 from fastapi import Depends, FastAPI
 from fastapi.responses import JSONResponse
 
+from data_access.connection import get_db_path
 from models.schemas import (
     AnomalyListResponse,
     ErrorResponse,
@@ -10,15 +14,25 @@ from models.schemas import (
     MultiForecastResponse,
 )
 from models.enums import ProviderEnum
+from services.logging_config import configure_logging
+from services.middleware import request_id_middleware
+
+
+configure_logging()
+logger = logging.getLogger("ai-service")
+
 
 app = FastAPI(
     title="AI Service — Multi-Provider Agent Decision Support",
-    version="0.2.0",
+    version="1.0.0",
     description=(
         "Read-only analytics microservice for the multi-provider 'super agent' "
         "decision-support prototype. See chunks/00_INDEX.md for build order."
     ),
 )
+
+
+app.middleware("http")(request_id_middleware)
 
 
 # Routers are added incrementally across chunks. Until then each route
@@ -31,10 +45,30 @@ app = FastAPI(
     tags=["meta"],
 )
 def health():
+    """Liveness probe + DB reachability.
+
+    Returns 200 with ``status="ok"`` even when the DB is unreachable —
+    load balancers should still be able to route traffic. Operators can
+    use ``db_reachable=False`` as a paging signal.
+    """
+    db_ok = False
+    try:
+        conn = sqlite3.connect(get_db_path())
+        try:
+            conn.execute("SELECT 1").fetchone()
+            db_ok = True
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        logger.warning("health_db_unreachable", extra={"db_path": get_db_path()})
+
+    # Schema contract from chunk 02: status is always literal "ok"; DB
+    # reachability is surfaced via db_reachable so callers can page on it
+    # without an explicit status change (keeps LB routing simple).
     return HealthResponse(
         status="ok",
-        version="0.2.0",
-        db_reachable=True,
+        version="1.0.0",
+        db_reachable=db_ok,
         known_providers=[
             ProviderEnum.BKASH,
             ProviderEnum.NAGAD,
