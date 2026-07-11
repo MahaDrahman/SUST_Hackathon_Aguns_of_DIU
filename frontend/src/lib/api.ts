@@ -47,6 +47,7 @@ export const api = {
       const qs = params ? '?' + new URLSearchParams(params).toString() : '';
       return request(`/operations/alerts${qs}`);
     },
+    get: (id: number) => request(`/operations/alerts/${id}`),
     create: (body: any) => request('/operations/alerts', { method: 'POST', body: JSON.stringify(body) }),
     update: (id: number, body: any) => request(`/operations/alerts/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
     history: (id: number) => request(`/operations/alerts/${id}/history`),

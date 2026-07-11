@@ -39,6 +39,7 @@ const setBalance = (req: Request): Promise<object> => api.operations.setBalance(
 const sendTransaction = (req: Request): Promise<object> => api.operations.sendTransaction(req);
 const listTransactions = (req: Request): Promise<object> => api.operations.listTransactions(req);
 const listAlerts = (req: Request): Promise<object> => api.operations.listAlerts(req);
+const getAlert = (req: Request): Promise<object> => api.operations.getAlert(req);
 const createNewAlert = (req: Request): Promise<object> => api.operations.createNewAlert(req);
 const updateAlert = (req: Request): Promise<object> => api.operations.updateAlert(req);
 const getAlertAudit = (req: Request): Promise<object> => api.operations.getAlertAudit(req);
@@ -55,7 +56,7 @@ const controllers = {
 	getDrawer, setDrawer,
 	listBalances, showLiquidity, listAgentLiquidity, getProjection, setBalance,
 	sendTransaction, listTransactions,
-	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen,
+	listAlerts, getAlert, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen,
 };
 
 export default controllers;

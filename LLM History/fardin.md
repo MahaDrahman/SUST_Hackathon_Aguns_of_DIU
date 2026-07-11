@@ -1,3 +1,11 @@
+# Fardin's Prompts - Session 8
+
+1. "/home/fardin/hackathon.md" — based on the document, i'm trying to complete "Without AI, pure logic, math" part. i have completed the first 4 so far. complete rest of the features; both backend and frontend as well as integration
+
+   (during implementation) skip rule based anomaly
+
+2. document all the prompts of this session into LLM_Prompt_History -> fardin.md file then commit the changes
+
 # Fardin's Prompts - Session 7
 
 1. "/home/fardin/hackathon.md" — i was having issue on alert system. suppose i had no cash. i wouldve get an alert. then i cash in. then again cash out. but i won't get any error then. can you check the bug in backend and fix
@@ -56,3 +64,25 @@
 - Frontend: Added liquidity API client method
 - Frontend: Admin dashboard with liquidity portfolio view
 - Fixed: Operations routes locked behind admin auth, breaking simulation pages
+
+## Session 6: Agent dropdown data + LLM history folder migration
+- Seeded multiple agents (Rahman, Karim, Hasina, Jamal, Shamim) with fresh transactions so the agent dropdown has options
+- Moved LLM prompt history into `LLM History/fardin.md`
+
+## Session 7: Alert system bugs fixed
+- Fixed: alert not regenerating after refill — autoGenerateAlerts now re-creates alerts when conditions return (previously stayed "resolved")
+- Fixed: false-positive "stale data" anomaly on active low-volume agents — gate on real staleness (no tx in 30+ min), not raw confidence < 0.4
+- Added `seen`/`seen_at` columns + `markAlertSeen` endpoint + UI toggle so alerts are stored forever but the active view filters unseen by default
+- Audit history rows logged for every status change and every mark-seen
+
+## Session 8: "Without AI" remaining features wired end-to-end
+- Added `utils/explanations.ts` — Bengali/Banglish/English templates for liquidity + stale-data alerts (pure string formatting)
+- Added `utils/alert-decorator.ts` — decorates every alert row with `explanation_en`/`explanation_bn`/`explanation_banglish`
+- Strengthened alert state machine: `VALID_TRANSITIONS` whitelist in schemas; `updateAlertStatus` rejects invalid transitions with 400
+- Added `getAlertById`; new route `GET /operations/alerts/:id`
+- Alerts list now supports filter params (`severity`, `type`, `provider_id`, `area`) + `prioritized=true` computed priority sort
+- Surfaced `minutes_since_last_tx` in projection + anomaly evidence so the bn text says "140 minutes ago" not "unknown"
+- Frontend: `lib/locale-context.tsx` + `components/LocaleToggle.tsx` (EN/বাং/Bgl) wired into the root layout
+- Frontend: new `/admin/alerts` page with filters, prioritized sort, detail modal (bilingual explanation, raw evidence JSON, coordination workflow with only-valid transitions, full audit history timeline)
+- Frontend: `simulate/agent` page now renders locale-aware alert explanation + priority
+- E2E test script (`/tmp/e2e.js`) walks the full flow and passes, including a rejected invalid state transition

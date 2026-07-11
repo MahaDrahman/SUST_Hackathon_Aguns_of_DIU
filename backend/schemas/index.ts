@@ -364,19 +364,29 @@ const getTransactions = (agent_id?: number, provider_id?: number, limit = 50) =>
 
 // --- Alerts ---
 
+const VALID_TRANSITIONS: Record<string, string[]> = {
+	open: ['acknowledged', 'escalated', 'resolved'],
+	acknowledged: ['escalated', 'resolved'],
+	escalated: ['acknowledged', 'resolved'],
+	resolved: ['open'],
+};
+
 const getAlerts = (
 	status?: string,
 	agent_id?: number,
-	opts?: { unseen?: boolean; since?: string; limit?: number }
+	opts?: { unseen?: boolean; since?: string; limit?: number; severity?: string; provider_id?: number; type?: string }
 ) => {
 	const db = getDb();
-	let sql = `SELECT a.*, ag.name AS agent_name FROM alerts a JOIN agents ag ON a.agent_id = ag.id`;
+	let sql = `SELECT a.*, ag.name AS agent_name, ag.area AS agent_area FROM alerts a JOIN agents ag ON a.agent_id = ag.id`;
 	const wheres: string[] = [];
 	const vals: any[] = [];
 	if (status) { wheres.push('a.status = ?'); vals.push(status); }
 	if (agent_id) { wheres.push('a.agent_id = ?'); vals.push(agent_id); }
 	if (opts?.unseen) { wheres.push('a.seen = 0'); }
 	if (opts?.since) { wheres.push('a.created_at >= ?'); vals.push(opts.since); }
+	if (opts?.severity) { wheres.push('a.severity = ?'); vals.push(opts.severity); }
+	if (opts?.provider_id) { wheres.push('a.provider_id = ?'); vals.push(opts.provider_id); }
+	if (opts?.type) { wheres.push('a.type = ?'); vals.push(opts.type); }
 	if (wheres.length) sql += ' WHERE ' + wheres.join(' AND ');
 	sql += ' ORDER BY a.created_at DESC';
 	if (typeof opts?.limit === 'number') {
@@ -395,8 +405,34 @@ const createAlert = (alert: Partial<Alert>) => {
 	return result.lastInsertRowid;
 };
 
+const getAlertById = (id: number) => {
+	const db = getDb();
+	return db.prepare(`
+		SELECT a.*, ag.name AS agent_name, ag.area AS agent_area,
+			p.display_name AS provider_display_name
+		FROM alerts a
+		JOIN agents ag ON a.agent_id = ag.id
+		LEFT JOIN providers p ON a.provider_id = p.id
+		WHERE a.id = ?
+	`).get(id);
+};
+
 const updateAlertStatus = (id: number, status: string, note?: string, actor_role?: string, actor_name?: string) => {
 	const db = getDb();
+	// State-machine validation: only allow transitions in the whitelist.
+	const existing = db.prepare('SELECT status FROM alerts WHERE id = ?').get(id) as { status: string } | undefined;
+	if (!existing) {
+		throw Object.assign(new Error('Alert not found'), { name: 'NotFoundError' });
+	}
+	const allowed = VALID_TRANSITIONS[existing.status] || [];
+	if (!allowed.includes(status)) {
+		throw Object.assign(new Error(`Invalid transition from "${existing.status}" to "${status}"`), {
+			name: 'InvalidTransitionError',
+			code: 'INVALID_TRANSITION',
+			from: existing.status,
+			to: status,
+		});
+	}
 	db.prepare(`UPDATE alerts SET status = ?, updated_at = datetime('now') WHERE id = ?`).run(status, id);
 	if (note || actor_role || actor_name) {
 		db.prepare(`
@@ -596,6 +632,9 @@ const autoGenerateAlerts = (): number => {
 				owner_role: 'risk_analyst',
 				evidence_json: JSON.stringify({
 					confidence: Math.round(proj.cash_confidence * 100) / 100,
+					minutes_since_last_tx: proj.minutes_since_last_tx !== null
+						? Math.round(proj.minutes_since_last_tx)
+						: null,
 					reason: 'Transaction data is stale or missing — projection may be unreliable',
 				}),
 				recommended_action: 'Check if agent is still active. Recent transaction data is needed for reliable projection.',
@@ -649,6 +688,13 @@ interface ProjectionResult {
 	 * anomaly alert so that active low-volume agents do not get a false positive.
 	 */
 	data_stale: boolean;
+	/**
+	 * Approximate minutes since the most recent transaction for this agent.
+	 * Null when there have been no transactions at all. Surfaced in the data-
+	 * stale alert evidence so the bilingual template can say "12 minutes ago"
+	 * rather than "unknown".
+	 */
+	minutes_since_last_tx: number | null;
 	provider_projections: Array<{
 		provider_id: number;
 		provider_name: string;
@@ -710,9 +756,11 @@ const getProjection = (agent_id: number): ProjectionResult | null => {
 	`).get(agent_id) as { created_at: string } | undefined;
 
 	let staleness_penalty = 0;
+	let minutes_since_last_tx: number | null = null;
 	if (lastTx) {
 		const lastTime = new Date(lastTx.created_at + 'Z').getTime();
 		const ageMinutes = (Date.now() - lastTime) / 60000;
+		minutes_since_last_tx = ageMinutes;
 		// Every 15 min of staleness past 30 min threshold drops confidence by 0.2
 		if (ageMinutes > 30) {
 			staleness_penalty = Math.min(Math.floor((ageMinutes - 30) / 15) * 0.2, 0.8);
@@ -799,6 +847,7 @@ const getProjection = (agent_id: number): ProjectionResult | null => {
 		cash_exhaustion_at,
 		cash_confidence,
 		data_stale,
+		minutes_since_last_tx,
 		provider_projections,
 		highest_pressure,
 	};
@@ -811,6 +860,6 @@ export {
 	getCashDrawer, upsertCashDrawer,
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
-	getAlerts, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
+	getAlerts, getAlertById, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts, VALID_TRANSITIONS,
 	getProjection,
 };

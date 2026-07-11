@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import { useLocale, pickExplanation } from '@/lib/locale-context';
 
 export default function AgentDashboard() {
+  const { locale } = useLocale();
   const [stakeholders, setStakeholders] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState<number>(2);
   const [drawer, setDrawer] = useState<any>(null);
@@ -274,7 +276,7 @@ export default function AgentDashboard() {
           </button>
         </div>
         {alerts.length === 0 && <p className="text-sm text-zinc-400">{unseenOnly ? 'No unseen alerts' : 'No alerts'}</p>}
-        <div className="space-y-2 max-h-48 overflow-auto">
+        <div className="space-y-2 max-h-80 overflow-auto">
           {alerts.map((a: any) => (
             <div
               key={a.id}
@@ -285,13 +287,15 @@ export default function AgentDashboard() {
                 a.severity === 'medium' ? 'border-l-yellow-500 bg-yellow-50' :
                 'border-l-blue-500 bg-blue-50'
               } ${a.seen ? 'opacity-60' : 'ring-1 ring-blue-200'}`}
-              title={a.seen ? 'Seen — click history to review' : 'Click to mark as seen'}
+              title={a.seen ? 'Seen — click to mark as seen' : 'Click to mark as seen'}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 {!a.seen && <span className="inline-block w-2 h-2 rounded-full bg-blue-500" aria-label="unseen" />}
-                <span className="font-medium">{a.type}</span> — {a.recommended_action || 'No action'}
-                <span className="ml-auto text-xs text-zinc-400">[{a.status}]</span>
+                <span className="font-medium capitalize">{a.type}</span>
+                {a.provider_display_name && <span className="text-xs text-zinc-500">· {a.provider_display_name}</span>}
+                <span className="ml-auto text-xs text-zinc-400">[{a.status}{typeof a.priority === 'number' ? ` · prio ${a.priority}` : ''}]</span>
               </div>
+              <p className="mt-1 text-xs">{pickExplanation(a, locale) || a.recommended_action}</p>
             </div>
           ))}
         </div>

@@ -5,9 +5,10 @@ import {
 	getCashDrawer, upsertCashDrawer,
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
-	getAlerts, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
+	getAlerts, getAlertById, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
 	getAgentById, getProjection,
 } from '../schemas';
+import { decorateAlertWithExplanations } from '../utils/alert-decorator';
 
 // --- Providers ---
 
@@ -93,18 +94,69 @@ const listTransactions = async (req: express.Request): Promise<object> => {
 
 // --- Alerts ---
 
+/**
+ * Priority score used to sort the alert list when the caller asks for
+ * prioritized ordering. Pure math on already-stored fields — no model.
+ *
+ * Severity contributes the most weight; escalated alerts jump above
+ * acknowledged/open; resolution status deprioritises; unseen gives a
+ * small bump so the most important unread things surface first.
+ */
+const computePriority = (a: any): number => {
+	const sev: Record<string, number> = { critical: 100, high: 75, medium: 50, low: 25 };
+	let score = sev[a.severity] ?? 0;
+	if (a.status === 'escalated') score += 30;
+	if (a.status === 'acknowledged') score += 10;
+	if (a.status === 'resolved') score -= 50;
+	if (a.seen === 0) score += 5;
+	return score;
+};
+
+const decorateList = (rows: any[]) => rows.map(r => ({
+	...decorateAlertWithExplanations(r),
+	priority: computePriority(r),
+}));
+
 const listAlerts = async (req: express.Request): Promise<object> => {
 	const status = req.query.status as string | undefined;
 	const agent_id = req.query.agent_id ? parseInt(req.query.agent_id as string) : undefined;
+	const severity = req.query.severity as string | undefined;
+	const provider_id = req.query.provider_id ? parseInt(req.query.provider_id as string) : undefined;
+	const type = req.query.type as string | undefined;
+	const area = req.query.area as string | undefined;
 	const unseen = req.query.unseen === 'true' || req.query.unseen === '1';
 	const since = req.query.since as string | undefined;
 	const limitRaw = req.query.limit as string | undefined;
 	const limit = limitRaw ? parseInt(limitRaw) : undefined;
-	return getAlerts(status, agent_id, {
+	const prioritized = req.query.prioritized === 'true' || req.query.prioritized === '1';
+
+	const rows = getAlerts(status, agent_id, {
 		unseen,
 		since,
+		severity,
+		provider_id,
+		type,
 		limit: Number.isFinite(limit as number) ? (limit as number) : undefined,
-	});
+	}) as any[];
+
+	// Area filter is applied after the SQL fetch — agents joined via the row
+	// already. Cheap enough for the prototype data volume.
+	const filtered = area
+		? rows.filter(r => (r as any).agent_area === area)
+		: rows;
+
+	const decorated = decorateList(filtered);
+	if (prioritized) {
+		decorated.sort((a, b) => b.priority - a.priority);
+	}
+	return decorated;
+};
+
+const getAlertHandler = async (req: express.Request): Promise<object> => {
+	const id = parseInt(req.params.id);
+	const row = getAlertById(id) as any;
+	if (!row) throw new NotFound('Alert not found');
+	return decorateAlertWithExplanations({ ...row, priority: computePriority(row) });
 };
 
 const createNewAlert = async (req: express.Request): Promise<object> => {
@@ -120,13 +172,23 @@ const updateAlert = async (req: express.Request): Promise<object> => {
 	const id = parseInt(req.params.id);
 	const { status, note, actor_role, actor_name } = req.body;
 	if (!status) throw new BadRequest('status required');
-	updateAlertStatus(id, status, note, actor_role, actor_name);
+	try {
+		updateAlertStatus(id, status, note, actor_role, actor_name);
+	} catch (e: any) {
+		if (e && e.name === 'InvalidTransitionError') {
+			throw new BadRequest(e.message);
+		}
+		throw e;
+	}
 	return { success: true };
 };
 
 const getAlertAudit = async (req: express.Request): Promise<object> => {
 	const id = parseInt(req.params.id);
-	return getAlertHistory(id);
+	const history = getAlertHistory(id);
+	const alert = getAlertById(id);
+	if (!alert) throw new NotFound('Alert not found');
+	return { alert: decorateAlertWithExplanations({ ...alert, priority: computePriority(alert) }), history };
 };
 
 const scanAlerts = async (_req: express.Request): Promise<object> => {
@@ -156,7 +218,7 @@ const operationsApi = {
 	getDrawer, setDrawer,
 	listBalances, showLiquidity, listAgentLiquidity, setBalance,
 	sendTransaction, listTransactions,
-	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen: markAlertSeenHandler,
+	listAlerts, getAlert: getAlertHandler, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen: markAlertSeenHandler,
 	getProjection: getProjectionHandler,
 };
 export default operationsApi;

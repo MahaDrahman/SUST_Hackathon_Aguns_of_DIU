@@ -111,6 +111,15 @@ router.get('/alerts', async (req: express.Request, res: express.Response) => {
 	}
 });
 
+router.get('/alerts/:id', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await (controllers as any).getAlert(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
 router.get('/alerts/:id/history', async (req: express.Request, res: express.Response) => {
 	try {
 		const result = await controllers.getAlertAudit(req);
