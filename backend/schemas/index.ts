@@ -283,11 +283,33 @@ const upsertProviderBalance = (agent_id: number, provider_id: number, e_money_ba
 
 const createTransaction = (agent_id: number, provider_id: number, type: 'cash_in' | 'cash_out', amount: number, account_id?: string) => {
 	const db = getDb();
-	const result = db.prepare(`
+
+	const insertTx = db.prepare(`
 		INSERT INTO transactions (agent_id, provider_id, type, amount, account_id)
 		VALUES (?, ?, ?, ?, ?)
-	`).run(agent_id, provider_id, type, amount, account_id || null);
-	return result.lastInsertRowid;
+	`);
+	const upsertDrawer = db.prepare(`
+		INSERT INTO cash_drawer (agent_id, physical_cash)
+		VALUES (?, ?)
+		ON CONFLICT(agent_id) DO UPDATE SET physical_cash = physical_cash + ?
+	`);
+	const upsertBalance = db.prepare(`
+		INSERT INTO provider_balances (agent_id, provider_id, e_money_balance)
+		VALUES (?, ?, ?)
+		ON CONFLICT(agent_id, provider_id) DO UPDATE SET e_money_balance = e_money_balance + ?
+	`);
+
+	const sign = type === 'cash_out' ? -1 : 1;
+	const delta = amount * sign;
+
+	const doTx = db.transaction((): number => {
+		const r = insertTx.run(agent_id, provider_id, type, amount, account_id || null);
+		upsertDrawer.run(agent_id, delta, delta);
+		upsertBalance.run(agent_id, provider_id, delta, delta);
+		return r.lastInsertRowid as number;
+	});
+
+	return doTx();
 };
 
 const getTransactions = (agent_id?: number, provider_id?: number, limit = 50) => {
