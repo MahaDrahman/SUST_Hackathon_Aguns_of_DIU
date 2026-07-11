@@ -211,3 +211,33 @@ def load_hourly_drain_history(
         (agent_id, provider_id, f"-{hours} hours"),
     )
     return [dict(row) for row in cur.fetchall()]
+
+
+def load_daily_drain_history(
+    conn,
+    agent_id: str,
+    provider_id: str,
+    days: int = 365,
+) -> List[Dict]:
+    """Daily cash-out drain for (agent, provider).
+
+    Returns list of dicts with 'ds' (ISO date string) and 'y' (float sum),
+    oldest first. Used by the forecaster for daily-level EWMA and Prophet.
+    """
+    cur = conn.execute(
+        """
+        SELECT
+            strftime('%Y-%m-%d', ts) AS ds,
+            COALESCE(SUM(amount), 0.0) AS y
+        FROM transactions
+        WHERE agent_id = ?
+          AND provider_id = ?
+          AND type = 'cash_out'
+          AND status = 'success'
+          AND ts >= datetime('now', ?)
+        GROUP BY ds
+        ORDER BY ds ASC
+        """,
+        (agent_id, provider_id, f"-{days} days"),
+    )
+    return [dict(row) for row in cur.fetchall()]

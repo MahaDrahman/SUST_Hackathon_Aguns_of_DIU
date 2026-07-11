@@ -73,3 +73,36 @@ def seeded_db(db_conn):
         ],
     )
     return db_conn
+
+
+@pytest.fixture
+def seeded_daily_db(db_conn):
+    """Seed 30 days of daily cash_out transactions for AG-014 / bkash."""
+    import random
+
+    rng = random.Random(42)
+    base_amount = 25000.0
+    rows = []
+    tx_id = 0
+    for day_offset in range(30):
+        day = f"2025-06-{1 + day_offset:02d}T23:59:59"
+        daily_total = base_amount + rng.gauss(0, base_amount * 0.15)
+        rows.append(
+            (
+                f"TX-{tx_id:06d}",
+                "AG-014",
+                "bkash",
+                day,
+                "cash_out",
+                round(max(100.0, daily_total), 2),
+                "H-test00000001",
+                "success",
+            )
+        )
+        tx_id += 1
+    db_conn.executemany(
+        "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, "
+        "amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+    return db_conn
