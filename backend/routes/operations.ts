@@ -1,7 +1,7 @@
 import express from 'express';
 const router = express.Router();
 import controllers from '../controllers';
-import { authenticate, requireAdmin } from '../middlewares/auth';
+import { authenticate, requireAdmin, requireRole } from '../middlewares/auth';
 
 // --- Public simulation routes (no auth) ---
 
@@ -118,6 +118,21 @@ router.get('/data-quality', async (req: express.Request, res: express.Response) 
 	}
 });
 
+// Phase-7: proxy for the AI service's auto-calibration dashboard. The
+// AI service exposes this read-only; we just forward the JSON.
+router.get('/calibration', async (_req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.getAutoCalibration(_req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		if (e.body) {
+			res.status(e.status || 503).json(e.body);
+			return;
+		}
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
 // Liquidity (read for simulation + admin)
 router.get('/agents/liquidity', async (req: express.Request, res: express.Response) => {
 	try {
@@ -221,6 +236,24 @@ router.put('/alerts/:id', authenticate, requireAdmin, async (req: express.Reques
 		res.status(400).json({ success: false, error: e.message });
 	}
 });
+
+// Phase-7: outcome resolution endpoint. Reachable by both `admin` and
+// `risk_analyst` (the latter is the primary user — they review alerts and
+// mark them as confirmed / false_positive / inconclusive). The audit row
+// is the source of truth; AI forwarding is fire-and-forget.
+router.post(
+	'/alerts/:id/resolve',
+	authenticate,
+	requireRole('admin', 'risk_analyst'),
+	async (req: express.Request, res: express.Response) => {
+		try {
+			const result = await controllers.resolveAlert(req);
+			res.json({ success: true, data: result });
+		} catch (e: any) {
+			res.status(e.status || 400).json({ success: false, error: e.message });
+		}
+	}
+);
 
 const operationRoutes = { router };
 export default operationRoutes;

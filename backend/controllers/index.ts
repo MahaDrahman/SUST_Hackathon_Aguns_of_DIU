@@ -44,12 +44,14 @@ const updateAlert = (req: Request): Promise<object> => api.operations.updateAler
 const getAlertAudit = (req: Request): Promise<object> => api.operations.getAlertAudit(req);
 const scanAlerts = (req: Request): Promise<object> => api.operations.scanAlerts(req);
 const markAlertSeen = (req: Request): Promise<object> => api.operations.markAlertSeen(req);
+const resolveAlert = (req: Request): Promise<object> => api.operations.resolveAlert(req);
 
 // AI proxy endpoints
 const getForecast = (req: Request): Promise<object> => api.operations.getForecast(req);
 const getAnomalies = (req: Request): Promise<object> => api.operations.getAnomalies(req);
 const narrate = (req: Request): Promise<object> => api.operations.narrate(req);
 const getDataQuality = (req: Request): Promise<object> => api.operations.getDataQuality(req);
+const getAutoCalibration = (req: Request): Promise<object> => api.operations.getAutoCalibration(req);
 
 const controllers = {
 	resetConnection,
@@ -61,8 +63,8 @@ const controllers = {
 	getDrawer, setDrawer,
 	listBalances, showLiquidity, listAgentLiquidity, getProjection, setBalance,
 	sendTransaction, listTransactions,
-	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen,
-	getForecast, getAnomalies, narrate, getDataQuality,
+	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen, resolveAlert,
+	getForecast, getAnomalies, narrate, getDataQuality, getAutoCalibration,
 };
 
 export default controllers;

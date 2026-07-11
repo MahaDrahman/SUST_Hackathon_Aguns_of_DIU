@@ -34,15 +34,17 @@ export type FeedStatus = 'FRESH' | 'STALE' | 'UNKNOWN';
 export type AnomalyType =
 	| 'VELOCITY_SPIKE'
 	| 'REPEATED_AMOUNT'
-	| 'STRUCTURING_PATTERN'
 	| 'CIRCULAR_ACTIVITY'
 	| 'BALANCE_CONFLICT'
-	| 'ODD_HOUR_ACTIVITY'
 	| 'IMPLAUSIBLE_TRAVEL'
 	| 'ABNORMAL_FAILURE_RATE'
 	| 'FAN_IN_PATTERN'
 	| 'RATIO_DRIFT'
-	| 'CROSS_PROVIDER_TIMING';
+	| 'COUNTERPARTY_CONCENTRATION'
+	| 'BEHAVIORAL_DISTANCE'
+	| 'MULTI_ACCOUNT_LINKAGE'
+	| 'GRAPH_COMMUNITY'
+	| 'POST_FLAG_CHURN';
 
 export interface ForecastResponse {
 	agent_id: string;
@@ -139,6 +141,24 @@ export interface NarrateResponse {
 	template_key: string;
 	en: string;
 	bn: string;
+}
+
+export interface AutoCalibrationDetectorOutcomes {
+	detector: string;
+	confirmed: number;
+	false_positive: number;
+	inconclusive: number;
+	total: number;
+	precision_at_10: number | null;
+	multiplier: number;
+}
+
+export interface AutoCalibrationResponse {
+	outcomes_30d: AutoCalibrationDetectorOutcomes[];
+	active_thresholds: Record<string, number>;
+	last_recomputed_at: string | null;
+	auto_tuning_active: boolean;
+	total_outcomes: number;
 }
 
 export interface AiHealth {
@@ -321,6 +341,26 @@ export class AiClient {
 		fetchJson('/forecast/ingest', { method: 'POST', query: params, retry: 0 }).catch(() => undefined);
 	}
 
+	/**
+	 * Phase-7: fire-and-forget outcome forwarding. Called from the
+	 * resolveAlert handler after the backend's audit row is committed
+	 * (the audit trail in alert_history is the source of truth). The AI
+	 * service uses the trailing-30-day outcomes to retune detector
+	 * thresholds; dropped forwards just delay the next manual pass, they
+	 * don't lose data.
+	 *
+	 * No retry: a 4xx (bad anomaly_id) won't fix itself, and a 5xx storm
+	 * during a degraded mode shouldn't pile up at the AI service.
+	 */
+	reportOutcome(args: {
+		anomaly_id: string;
+		outcome: 'confirmed' | 'false_positive' | 'inconclusive';
+		decided_by?: string;
+		decided_at: string;
+	}): void {
+		fetchJson('/outcomes', { method: 'POST', body: args, retry: 0 }).catch(() => undefined);
+	}
+
 	async narrate(template_key: string, vars: Record<string, any>): Promise<NarrateResponse | null> {
 		return fetchJson<NarrateResponse>('/narrate', { method: 'POST', body: { template_key, vars } });
 	}
@@ -334,6 +374,16 @@ export class AiClient {
 			fetchJson<DataQualityConflictsResponse>('/data-quality/conflicts', { query: { limit: 20 } }),
 		]);
 		return { freshness, conflicts };
+	}
+
+	/**
+	 * Phase-7: proxy for the AI service's auto-calibration dashboard.
+	 * Returns trailing-30-day per-detector outcome stats + the multipliers
+	 * the tuner is currently applying. Read-only — the tuner mutates
+	 * state on the AI side, not here.
+	 */
+	async getAutoCalibration(): Promise<AutoCalibrationResponse | null> {
+		return fetchJson<AutoCalibrationResponse>('/metrics/auto-calibration', { retry: 0 });
 	}
 
 	/** Lightweight metric: list anomaly count for an agent. */

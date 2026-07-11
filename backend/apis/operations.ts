@@ -6,6 +6,7 @@ import {
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
 	getAlerts, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
+	resolveAlertWithOutcome, ai_anomaly_id_lookup,
 	getAgentById, getProjection,
 } from '../schemas';
 import { aiClient } from './ai-client';
@@ -69,11 +70,11 @@ const setBalance = async (req: express.Request): Promise<object> => {
 // --- Transactions ---
 
 const sendTransaction = async (req: express.Request): Promise<object> => {
-	const { agent_id, provider_id, type, amount, account_id } = req.body;
+	const { agent_id, provider_id, type, amount, account_id, device_hash } = req.body;
 	if (!agent_id || !provider_id || !type || !amount) throw new BadRequest('agent_id, provider_id, type, amount required');
 	let id: number;
 	try {
-		id = createTransaction(agent_id, provider_id, type, amount, account_id);
+		id = createTransaction(agent_id, provider_id, type, amount, account_id, device_hash);
 	} catch (e: any) {
 		// InsufficientBalanceError (or invalid amount) — surface as 400 to the
 		// customer/agent so the alert system doesn't silently swallow overdrafts.
@@ -146,6 +147,47 @@ const markAlertSeenHandler = async (req: express.Request): Promise<object> => {
 	return result;
 };
 
+// Phase-7: outcome resolution handler. Persists the audit row locally
+// (source of truth) and forwards to the AI service's POST /outcomes
+// fire-and-forget. The AI's tuner will pick up the trailing-30-day
+// outcome stats on its next 20-outcome recompute cycle.
+const resolveAlertHandler = async (req: express.Request): Promise<object> => {
+	const id = parseInt(req.params.id);
+	if (!Number.isFinite(id)) throw new BadRequest('invalid alert id');
+	const { outcome, note } = req.body || {};
+	if (!['confirmed', 'false_positive', 'inconclusive'].includes(outcome)) {
+		throw new BadRequest('outcome must be one of confirmed | false_positive | inconclusive');
+	}
+	// Pull actor info from the JWT (set by `authenticate`) so the audit row
+	// reflects who decided, not whatever the body claims. This is the
+	// pattern established by `markAlertSeen` — the body may pass a hint
+	// for compatibility with older callers, but we override with JWT.
+	const actor_role = req.user?.role;
+	const actor_name = req.user?.phone;  // phone is the human-readable actor
+	const result = resolveAlertWithOutcome(
+		id,
+		outcome as 'confirmed' | 'false_positive' | 'inconclusive',
+		note,
+		actor_role,
+		actor_name,
+	);
+	if (result.reason === 'not_found') throw new NotFound('Alert not found');
+	// Fire-and-forget to the AI service. The audit trail is the source of
+	// truth; if the AI is down, the next manual calibration pass picks up
+	// the missed outcomes (or the operator runs the seed-outcomes script).
+	const anomaly_id = ai_anomaly_id_lookup(id);
+	if (anomaly_id) {
+		const decided_at = new Date().toISOString();
+		aiClient.reportOutcome({
+			anomaly_id,
+			outcome,
+			decided_by: actor_name || actor_role || 'unknown',
+			decided_at,
+		});
+	}
+	return { ...result, anomaly_id_forwarded: Boolean(anomaly_id) };
+};
+
 const getProjectionHandler = async (req: express.Request): Promise<object> => {
 	const agent_id = parseInt(req.params.agentId);
 	const projection = await getProjection(agent_id);
@@ -206,17 +248,30 @@ const getDataQualityHandler = async (_req: express.Request): Promise<object> => 
 	return result;
 };
 
+// Phase-7: proxy for the AI service's auto-calibration dashboard. Returns
+// trailing-30-day per-detector outcomes + the multipliers the tuner is
+// currently applying. The frontend consumes this read-only.
+const getAutoCalibrationHandler = async (_req: express.Request): Promise<object> => {
+	if (isDegraded()) throw aiUnavailable();
+	const result = await aiClient.getAutoCalibration();
+	if (result == null) throw aiUnavailable();
+	return result;
+};
+
 const operationsApi = {
 	listProviders, addProvider,
 	getDrawer, setDrawer,
 	listBalances, showLiquidity, listAgentLiquidity, setBalance,
 	sendTransaction, listTransactions,
-	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen: markAlertSeenHandler,
+	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts,
+	markAlertSeen: markAlertSeenHandler,
+	resolveAlert: resolveAlertHandler,
 	getProjection: getProjectionHandler,
 	// AI proxy endpoints
 	getForecast: getForecastHandler,
 	getAnomalies: getAnomaliesHandler,
 	narrate: narrateHandler,
 	getDataQuality: getDataQualityHandler,
+	getAutoCalibration: getAutoCalibrationHandler,
 };
 export default operationsApi;
