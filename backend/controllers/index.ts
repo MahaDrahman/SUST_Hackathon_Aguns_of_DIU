@@ -45,6 +45,9 @@ const updateAlert = (req: Request): Promise<object> => api.operations.updateAler
 const getAlertAudit = (req: Request): Promise<object> => api.operations.getAlertAudit(req);
 const scanAlerts = (req: Request): Promise<object> => api.operations.scanAlerts(req);
 const markAlertSeen = (req: Request): Promise<object> => api.operations.markAlertSeen(req);
+const listCrossProviderAccounts = (req: Request): Promise<object> => api.operations.listCrossProviderAccounts(req);
+const whatIf = (req: Request): Promise<object> => api.operations.whatIf(req);
+const listHotspots = (req: Request): Promise<object> => api.operations.listHotspots(req);
 
 const controllers = {
 	resetConnection,
@@ -57,6 +60,7 @@ const controllers = {
 	listBalances, showLiquidity, listAgentLiquidity, getProjection, setBalance,
 	sendTransaction, listTransactions,
 	listAlerts, getAlert, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen,
+	listCrossProviderAccounts, whatIf, listHotspots,
 };
 
 export default controllers;

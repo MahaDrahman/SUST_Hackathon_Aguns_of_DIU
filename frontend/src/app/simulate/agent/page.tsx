@@ -119,21 +119,39 @@ export default function AgentDashboard() {
     );
   };
 
+  const confidenceBreakdown = (cb?: { freshness_factor: number; sample_factor: number; variance_factor: number } | null) => {
+    if (!cb) return null;
+    const fmt = (n: number) => `${Math.round(n * 100)}%`;
+    return (
+      <span className="text-[10px] text-zinc-500 ml-2">
+        fresh {fmt(cb.freshness_factor)} · sample {fmt(cb.sample_factor)} · var {fmt(cb.variance_factor)}
+      </span>
+    );
+  };
+
   return (
     <div className="p-6 max-w-6xl mx-auto">
       <h1 className="text-2xl font-bold mb-2">Agent Dashboard</h1>
 
-      <div className="mb-6">
-        <label className="text-sm font-medium text-zinc-600 mr-2">Select Agent:</label>
-        <select
-          className="border rounded-lg px-3 py-2 text-sm bg-white"
-          value={selectedId}
-          onChange={e => setSelectedId(Number(e.target.value))}
+      <div className="mb-6 flex items-center justify-between flex-wrap gap-3">
+        <div>
+          <label className="text-sm font-medium text-zinc-600 mr-2">Select Agent:</label>
+          <select
+            className="border rounded-lg px-3 py-2 text-sm bg-white"
+            value={selectedId}
+            onChange={e => setSelectedId(Number(e.target.value))}
+          >
+            {stakeholders.map((s: any) => (
+              <option key={s.id} value={s.id}>{s.name} ({s.area})</option>
+            ))}
+          </select>
+        </div>
+        <a
+          href={`/admin/insights/what-if`}
+          className="text-xs bg-purple-50 text-purple-700 border border-purple-200 rounded-lg px-3 py-2 hover:bg-purple-100"
         >
-          {stakeholders.map((s: any) => (
-            <option key={s.id} value={s.id}>{s.name} ({s.area})</option>
-          ))}
-        </select>
+          Open What-If Simulator for this agent →
+        </a>
       </div>
 
       {/* Summary Cards */}
@@ -167,6 +185,12 @@ export default function AgentDashboard() {
           <div className="text-sm text-zinc-600 mt-1">
             Shared cash runs out at {formatTime(projection.cash_exhaustion_at)}
             {' · '}{confidenceBadge(projection.cash_confidence)}
+            {confidenceBreakdown(projection.confidence_breakdown)}
+            {(projection as any).composite_confidence !== undefined && (
+              <span className="ml-2 text-xs text-zinc-500">
+                (composite {Math.round((projection as any).composite_confidence * 100)}%)
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -201,6 +225,12 @@ export default function AgentDashboard() {
                       Net depletion: ৳{pp.net_depletion_rate}/min ·
                       {' '}{projectionBadge(pp.exhaustion_minutes)} ·
                       {' '}{confidenceBadge(pp.confidence)}
+                      {confidenceBreakdown((pp as any).confidence_breakdown)}
+                      {(pp as any).composite_confidence !== undefined && (
+                        <span className="ml-1 text-zinc-400">
+                          · composite {Math.round((pp as any).composite_confidence * 100)}%
+                        </span>
+                      )}
                     </div>
                   )}
                 </div>

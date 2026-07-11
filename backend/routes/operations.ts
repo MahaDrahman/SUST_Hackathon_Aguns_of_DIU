@@ -82,6 +82,34 @@ router.get('/agents/:agentId/liquidity', async (req: express.Request, res: expre
 	}
 });
 
+// Advanced analytics — pure SQL / math endpoints
+router.get('/insights/cross-provider', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await (controllers as any).listCrossProviderAccounts(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
+router.post('/agents/:agentId/what-if', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await (controllers as any).whatIf(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
+router.get('/insights/hotspots', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await (controllers as any).listHotspots(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
 // Transactions (write for customer simulation, read for all)
 router.post('/transactions', async (req: express.Request, res: express.Response) => {
 	try {

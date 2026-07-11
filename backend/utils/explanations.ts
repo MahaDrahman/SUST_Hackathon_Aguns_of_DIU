@@ -157,6 +157,8 @@ export const explainAnomaly = (
 		switch (ev.rule) {
 			case 'velocity':
 				return `গত ${win} মিনিটে স্বাভাবিকের তুলনায় অনেক বেশি ক্যাশ-আউট হয়েছে (${ev.metric}x)। এটি ঈদ-পূর্ব স্বাভাবিক চাহিদাও হতে পারে, তবে বড় অঙ্কের নগদ পুনরায় সরবরাহের আগে লেনদেনগুলো পর্যালোচনা করা প্রয়োজন।`;
+			case 'z_score':
+				return `একটি ক্যাশ-আউট (${amounts}) সাম্প্রতিক গড় থেকে ${ev.metric} স্ট্যান্ডার্ড ডেভিয়েশন বেশি। এটি ব্যতিক্রমী; পর্যালোচনা প্রয়োজন।`;
 			case 'repeated_amount':
 				return `${win} মিনিটে একই পরিমাণ (${amounts}) বারবার ক্যাশ-আউট হয়েছে (${ev.metric} বার)। এটি স্বাভাবিক প্যাটার্ন হতে পারে, তবে পর্যালোচনা প্রয়োজন।`;
 			case 'near_identical_amount':
@@ -174,6 +176,8 @@ export const explainAnomaly = (
 		switch (ev.rule) {
 			case 'velocity':
 				return `Last ${win} min e cash-out ${ev.metric}x beshi hoyeche. Eid demand o hote pare, kintu review dorkar.`;
+			case 'z_score':
+				return `Ekti cash-out (${amounts}) recent mean theke ${ev.metric} std-dev beshi. Eta exceptional; review dorkar.`;
 			case 'repeated_amount':
 				return `${win} min e same amount (${amounts}) ${ev.metric} bar cash-out hoyeche. Review dorkar.`;
 			case 'near_identical_amount':
@@ -191,6 +195,8 @@ export const explainAnomaly = (
 	switch (ev.rule) {
 		case 'velocity':
 			return `Cash-out volume in the last ${win} minutes is ${ev.metric}x the prior window. This may be normal Eid demand, but review is recommended before large cash replenishment.`;
+		case 'z_score':
+			return `A cash-out of ${amounts} is ${ev.metric} standard deviations above the recent mean. This is exceptional; review is required.`;
 		case 'repeated_amount':
 			return `${ev.metric} identical cash-outs of ${amounts} in the last ${win} minutes. Requires review.`;
 		case 'near_identical_amount':

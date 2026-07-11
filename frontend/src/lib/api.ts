@@ -54,4 +54,16 @@ export const api = {
     scan: () => request('/operations/alerts/scan', { method: 'POST' }),
     markSeen: (id: number) => request(`/operations/alerts/${id}/seen`, { method: 'POST' }),
   },
+  insights: {
+    crossProvider: (params?: Record<string, string>) => {
+      const qs = params ? '?' + new URLSearchParams(params).toString() : '';
+      return request(`/operations/insights/cross-provider${qs}`);
+    },
+    hotspots: (params?: Record<string, string>) => {
+      const qs = params ? '?' + new URLSearchParams(params).toString() : '';
+      return request(`/operations/insights/hotspots${qs}`);
+    },
+    whatIf: (agentId: number, body: { shared_cash?: number; provider?: Record<string, number> }) =>
+      request(`/operations/agents/${agentId}/what-if`, { method: 'POST', body: JSON.stringify(body) }),
+  },
 };

@@ -1,4 +1,5 @@
 import { getDb } from '../db';
+import { detectAll } from '../utils/anomaly';
 
 export interface Agent {
 	id: number;
@@ -476,10 +477,16 @@ const autoGenerateAlerts = (): number => {
 	const agents = getAllAgents() as Agent[];
 	let created = 0;
 
+	/**
+	 * Find any active alert for this (agent, provider, type). For anomaly
+	 * alerts with subtype 'rule_based' the caller should additionally check
+	 * `evidence_json.rule` to determine which fired-rule this row represents.
+	 * We return evidence_json so the caller can dedupe per-rule.
+	 */
 	const findOpen = db.prepare(`
-		SELECT id, severity FROM alerts
+		SELECT id, severity, evidence_json FROM alerts
 		WHERE agent_id = ? AND (provider_id IS ? OR provider_id = ?) AND type = ? AND status IN ('open', 'acknowledged', 'escalated')
-		ORDER BY created_at DESC LIMIT 1
+		ORDER BY created_at DESC
 	`);
 
 	const resolveAlert = db.prepare(`UPDATE alerts SET status = 'resolved', updated_at = datetime('now') WHERE id = ?`);
@@ -499,8 +506,22 @@ const autoGenerateAlerts = (): number => {
 			owner_role: string;
 			evidence_json: string;
 			recommended_action: string;
+			// For rule-based anomalies: the rule key used to dedupe across rules
+			// firing on the same (agent, provider, type). Other types ignore this.
+			rule?: string;
 		}) => {
-			const existing = findOpen.get(agent.id, params.provider_id, params.provider_id, params.type) as { id: number; severity: string } | undefined;
+			const rows = findOpen.all(agent.id, params.provider_id, params.provider_id, params.type) as Array<{ id: number; severity: string; evidence_json: string | null }>;
+			// Pick the matching row (for rule-based anomaly, only the same rule
+			// counts as a duplicate). For other types, the latest row wins.
+			let existing: { id: number; severity: string } | undefined;
+			for (const row of rows) {
+				let rowRule: string | null = null;
+				if (row.evidence_json) {
+					try { rowRule = (JSON.parse(row.evidence_json) as any).rule ?? null; } catch { /* ignore */ }
+				}
+				if (params.rule && rowRule === params.rule) { existing = row; break; }
+				if (!params.rule && !existing) existing = row;
+			}
 			if (existing) {
 				const oldRank = severityRank[existing.severity] ?? 0;
 				const newRank = severityRank[params.severity] ?? 0;
@@ -631,6 +652,7 @@ const autoGenerateAlerts = (): number => {
 				severity: 'medium',
 				owner_role: 'risk_analyst',
 				evidence_json: JSON.stringify({
+					subtype: 'data_stale',
 					confidence: Math.round(proj.cash_confidence * 100) / 100,
 					minutes_since_last_tx: proj.minutes_since_last_tx !== null
 						? Math.round(proj.minutes_since_last_tx)
@@ -641,20 +663,104 @@ const autoGenerateAlerts = (): number => {
 			});
 		}
 
+		// --- Rule-based anomaly detection (per agent+provider) ---
+		// Pure-math detectors (no ML) over the last hour of transactions for
+		// each (agent, provider) pair. Each triggered rule becomes a separate
+		// anomaly alert with `subtype: 'rule_based'` so the decorator can pick
+		// the right template.
+		{
+			const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString().replace('T', ' ').substring(0, 19);
+			const providerIds = (db.prepare(`SELECT id, display_name FROM providers`).all() as Array<{ id: number; display_name: string }>);
+			const providerRowsStmt = db.prepare(`
+				SELECT id, amount, type, account_id, created_at
+				FROM transactions
+				WHERE agent_id = ? AND provider_id = ? AND created_at >= ?
+				ORDER BY created_at ASC
+			`);
+			for (const p of providerIds) {
+				const pRows = providerRowsStmt.all(agent.id, p.id, oneHourAgo) as Array<{
+					id: number;
+					amount: number;
+					type: 'cash_in' | 'cash_out';
+					account_id: string | null;
+					created_at: string;
+				}>;
+				if (pRows.length === 0) continue;
+				const triggered = detectAll(pRows);
+				if (triggered.length === 0) continue;
+				for (const ev of triggered) {
+					createOrUpgrade({
+						provider_id: p.id,
+						type: 'anomaly',
+						severity: ev.rule === 'z_score' ? 'critical' : (ev.rule === 'velocity' ? 'high' : 'medium'),
+						owner_role: 'risk_analyst',
+						evidence_json: JSON.stringify({
+							subtype: 'rule_based',
+							rule: ev.rule,
+							label: ev.label,
+							metric: ev.metric,
+							sample: ev.sample,
+							provider: p.display_name,
+						}),
+						recommended_action: `Review the recent ${p.display_name} cash-out pattern (rule: ${ev.rule}). This requires human review — do not block customers automatically.`,
+						rule: ev.rule,
+					});
+				}
+			}
+		}
+
 		// Also resolve alerts for conditions that no longer apply.
 		// Mirrors the two-trigger alert creation above: an alert stays open as long
 		// as either the drawer/balance is empty OR the projection shows exhaustion
 		// < 60 min. Resolving on either condition going away prevents stale alerts.
 		const activeStatuses = ['open', 'acknowledged', 'escalated'];
 		const staleAlerts = db.prepare(`
-			SELECT id, type, provider_id FROM alerts
+			SELECT id, type, provider_id, evidence_json FROM alerts
 			WHERE agent_id = ? AND status IN ('open', 'acknowledged', 'escalated') AND type IN ('liquidity', 'anomaly')
-		`).all(agent.id) as Array<{ id: number; type: string; provider_id: number | null }>;
+		`).all(agent.id) as Array<{ id: number; type: string; provider_id: number | null; evidence_json: string | null }>;
+		// Re-run rule detection here so we know which (provider_id, rule) alerts
+		// are still justified. Cheap pure-math scan, runs per agent.
+		const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString().replace('T', ' ').substring(0, 19);
+		const providerRowsStmt = db.prepare(`
+			SELECT id, amount, type, account_id, created_at
+			FROM transactions
+			WHERE agent_id = ? AND provider_id = ? AND created_at >= ?
+		`);
+		const stillFiringByProvider = new Map<number, Set<string>>();
+		const allProvidersForCleanup = (db.prepare(`SELECT id FROM providers`).all() as Array<{ id: number }>);
+		for (const pp of allProvidersForCleanup) {
+			const rows = providerRowsStmt.all(agent.id, pp.id, oneHourAgo) as Array<{
+				id: number;
+				amount: number;
+				type: 'cash_in' | 'cash_out';
+				account_id: string | null;
+				created_at: string;
+			}>;
+			if (rows.length === 0) continue;
+			const triggered = detectAll(rows);
+			if (triggered.length === 0) continue;
+			stillFiringByProvider.set(pp.id, new Set(triggered.map(t => t.rule)));
+		}
 		for (const sa of staleAlerts) {
 			let stillValid = false;
 			if (sa.type === 'anomaly') {
-				// Anomaly alert stays open while data is stale; resolves when fresh.
-				stillValid = proj.data_stale;
+				let evSubtype: string | null = null;
+				let evRule: string | null = null;
+				try {
+					if (sa.evidence_json) {
+						const parsed = JSON.parse(sa.evidence_json);
+						evSubtype = parsed.subtype ?? null;
+						evRule = parsed.rule ?? null;
+					}
+				} catch { /* ignore */ }
+				if (evSubtype === 'rule_based') {
+					// Rule-based anomaly: stays open while its (provider, rule) still triggers.
+					const set = sa.provider_id !== null ? stillFiringByProvider.get(sa.provider_id) : undefined;
+					stillValid = !!set && !!evRule && set.has(evRule);
+				} else {
+					// data_stale (or legacy): stays open while data is stale.
+					stillValid = proj.data_stale;
+				}
 			} else if (sa.provider_id === null) {
 				stillValid = proj.shared_cash <= 0 ||
 					(proj.cash_exhaustion_minutes !== null && proj.cash_exhaustion_minutes < 60);
@@ -703,8 +809,20 @@ interface ProjectionResult {
 		exhaustion_minutes: number | null;
 		exhaustion_at: string | null;
 		confidence: number;
+		composite_confidence?: number;
+		confidence_breakdown?: {
+			freshness_factor: number;
+			sample_factor: number;
+			variance_factor: number;
+		};
 		net_depletion_rate: number;
 	}>;
+	composite_confidence?: number;
+	confidence_breakdown?: {
+		freshness_factor: number;
+		sample_factor: number;
+		variance_factor: number;
+	};
 	highest_pressure: {
 		type: 'shared_cash' | 'provider';
 		name: string;
@@ -811,6 +929,26 @@ const getProjection = (agent_id: number): ProjectionResult | null => {
 			p_staleness = 0.8;
 		}
 
+		// Composite per-provider confidence (freshness × sample × variance)
+		const pSample = flow ? Math.min(flow.tx_count / 6, 1) : 0;
+		const pFreshness = Math.max(0, 1 - p_staleness);
+		let pVariance = 1;
+		if (flow && flow.tx_count >= 3) {
+			const pAmts = (db.prepare(`
+				SELECT amount FROM transactions
+				WHERE agent_id = ? AND provider_id = ? AND type = 'cash_out'
+				ORDER BY created_at DESC LIMIT 30
+			`).all(agent_id, p.id) as Array<{ amount: number }>).map(r => r.amount);
+			if (pAmts.length >= 3) {
+				const m = pAmts.reduce((s, n) => s + n, 0) / pAmts.length;
+				if (m > 0) {
+					const v = pAmts.reduce((s, n) => s + (n - m) ** 2, 0) / pAmts.length;
+					pVariance = Math.max(0, Math.min(1, 1 - Math.sqrt(v) / m / 4));
+				}
+			}
+		}
+		const pComposite = Math.max(0, Math.min(1, pFreshness * pSample * pVariance));
+
 		return {
 			provider_id: p.id,
 			provider_name: p.name,
@@ -818,7 +956,13 @@ const getProjection = (agent_id: number): ProjectionResult | null => {
 			e_money_balance: balance,
 			exhaustion_minutes,
 			exhaustion_at,
-			confidence: Math.max(0, Math.min((flow ? flow.tx_count : 0) / 6, 1) - p_staleness),
+			confidence: Math.max(0, Math.min(pSample, 1) - p_staleness),
+			composite_confidence: Math.round(pComposite * 1000) / 1000,
+			confidence_breakdown: {
+				freshness_factor: Math.round(pFreshness * 1000) / 1000,
+				sample_factor: Math.round(pSample * 1000) / 1000,
+				variance_factor: Math.round(pVariance * 1000) / 1000,
+			},
 			net_depletion_rate: Math.round(net_e_money_depletion_rate * 100) / 100,
 		};
 	});
@@ -840,17 +984,170 @@ const getProjection = (agent_id: number): ProjectionResult | null => {
 	// 0.6 is the threshold where confidence has dropped below "usefully projectable".
 	const data_stale = staleness_penalty >= 0.6;
 
+	// Composite (confidence-weighted) score. The simple `cash_confidence` above
+	// uses a single penalty term. This composite score combines three orthogonal
+	// factors (per the "Without AI" fallback column):
+	//   freshness_factor  = 1 - staleness_penalty
+	//   sample_factor     = min(tx_count / 10, 1)
+	//   variance_factor   = 1 - cv / 4   (clamped 0..1)
+	//                        where cv = stddev / mean of recent amounts
+	//                        rewards low-volatility regimes (steady demand)
+	// Final composite = freshness × sample × variance, clamped to [0,1].
+	// Each factor stays independently interpretable so the user can see why
+	// confidence is what it is.
+	const lastN = (db.prepare(`
+		SELECT amount FROM transactions
+		WHERE agent_id = ? AND type = 'cash_out'
+		ORDER BY created_at DESC LIMIT 30
+	`).all(agent_id) as Array<{ amount: number }>).map(r => r.amount);
+	let variance_factor = 1;
+	if (lastN.length >= 3) {
+		const m = lastN.reduce((s, n) => s + n, 0) / lastN.length;
+		if (m > 0) {
+			const variance = lastN.reduce((s, n) => s + (n - m) ** 2, 0) / lastN.length;
+			const std = Math.sqrt(variance);
+			const cv = std / m;
+			// CV of 0 → 1.0; CV of 4 → 0.0 (very erratic). Clamp.
+			variance_factor = Math.max(0, Math.min(1, 1 - cv / 4));
+		}
+	}
+	const freshness_factor = Math.max(0, 1 - staleness_penalty);
+	const sample_factor = Math.min(tx_count / 10, 1);
+	const composite_confidence = Math.max(0, Math.min(1, freshness_factor * sample_factor * variance_factor));
+
 	return {
 		agent_id,
 		shared_cash,
 		cash_exhaustion_minutes,
 		cash_exhaustion_at,
 		cash_confidence,
+		composite_confidence: Math.round(composite_confidence * 1000) / 1000,
+		confidence_breakdown: {
+			freshness_factor: Math.round(freshness_factor * 1000) / 1000,
+			sample_factor: Math.round(sample_factor * 1000) / 1000,
+			variance_factor: Math.round(variance_factor * 1000) / 1000,
+		},
 		data_stale,
 		minutes_since_last_tx,
 		provider_projections,
 		highest_pressure,
 	};
+};
+
+// --- Advanced analytics (pure SQL / math, no ML) ---
+
+/**
+ * Cross-provider account insight: which account_ids are showing up across
+ * multiple providers and on how many agents? Pure join query.
+ *
+ * Returns a list sorted by `provider_count DESC, total_amount DESC` so
+ * the most "spread" accounts surface first.
+ */
+const getCrossProviderAccounts = (opts?: { minProviders?: number; since?: string; limit?: number }) => {
+	const db = getDb();
+	const minProviders = opts?.minProviders ?? 2;
+	const since = opts?.since ?? new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').substring(0, 19);
+	const limit = opts?.limit ?? 50;
+	return db.prepare(`
+		SELECT
+			account_id,
+			COUNT(DISTINCT provider_id) AS provider_count,
+			GROUP_CONCAT(DISTINCT p.display_name) AS providers,
+			COUNT(DISTINCT agent_id) AS agent_count,
+			GROUP_CONCAT(DISTINCT ag.name) AS agents,
+			COUNT(*) AS tx_count,
+			COALESCE(SUM(amount), 0) AS total_amount,
+			COALESCE(SUM(CASE WHEN type='cash_out' THEN amount ELSE 0 END), 0) AS total_cash_out
+		FROM transactions t
+		JOIN providers p ON t.provider_id = p.id
+		JOIN agents ag ON t.agent_id = ag.id
+		WHERE account_id IS NOT NULL AND t.created_at >= ?
+		GROUP BY account_id
+		HAVING provider_count >= ?
+		ORDER BY provider_count DESC, total_amount DESC
+		LIMIT ?
+	`).all(since, minProviders, limit);
+};
+
+/**
+ * What-if scenario: project new exhaustion times assuming the depletion
+ * rate were multiplied by `multiplier` for the given (or all) providers
+ * and the shared cash drawer. Pure arithmetic on top of the existing
+ * projection output.
+ *
+ * multiplier < 1  → demand falls (safer)
+ * multiplier = 1  → status quo
+ * multiplier > 1  → demand spikes (more pressure)
+ */
+const getWhatIfProjection = (agent_id: number, multipliers?: { shared_cash?: number; provider?: Record<number, number> }) => {
+	const base = getProjection(agent_id);
+	if (!base) return null;
+	const sharedMul = multipliers?.shared_cash ?? 1;
+	const providerMul: Record<number, number> = multipliers?.provider ?? {};
+
+	const scaleExhaustion = (mins: number | null) => {
+		if (mins === null) return null;
+		if (mins <= 0) return 0;
+		return mins / Math.max(0.01, sharedMul);
+	};
+
+	const scenario_provider_projections = base.provider_projections.map(pp => {
+		const mul = providerMul[pp.provider_id] ?? sharedMul;
+		const newExhaust = pp.exhaustion_minutes === null ? null : pp.exhaustion_minutes / Math.max(0.01, mul);
+		return {
+			...pp,
+			what_if_multiplier: mul,
+			exhaustion_minutes: newExhaust,
+			exhaustion_at: newExhaust !== null ? new Date(Date.now() + newExhaust * 60 * 1000).toISOString() : null,
+		};
+	});
+
+	const newCashExhaust = scaleExhaustion(base.cash_exhaustion_minutes);
+
+	// Recompute highest pressure
+	const candidates: Array<{ type: 'shared_cash' | 'provider'; name: string; exhaustion_minutes: number }> = [];
+	if (newCashExhaust !== null) candidates.push({ type: 'shared_cash', name: 'Shared Cash', exhaustion_minutes: newCashExhaust });
+	for (const pp of scenario_provider_projections) {
+		if (pp.exhaustion_minutes !== null) candidates.push({ type: 'provider', name: pp.display_name, exhaustion_minutes: pp.exhaustion_minutes });
+	}
+	candidates.sort((a, b) => a.exhaustion_minutes - b.exhaustion_minutes);
+
+	return {
+		agent_id,
+		multipliers: { shared_cash: sharedMul, per_provider: providerMul },
+		base: {
+			cash_exhaustion_minutes: base.cash_exhaustion_minutes,
+			provider_projections: base.provider_projections,
+		},
+		scenario: {
+			shared_cash_exhaustion_minutes: newCashExhaust,
+			provider_projections: scenario_provider_projections,
+			highest_pressure: candidates.length > 0 ? candidates[0] : null,
+		},
+	};
+};
+
+/**
+ * Hotspot aggregation: GROUP BY area, sum volume / tx counts / active
+ * agents. Pure SQL aggregation. Sorted by total cash-out volume DESC.
+ */
+const getHotspotAreas = (opts?: { since?: string }) => {
+	const db = getDb();
+	const since = opts?.since ?? new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').substring(0, 19);
+	return db.prepare(`
+		SELECT
+			COALESCE(ag.area, 'Unassigned') AS area,
+			COUNT(DISTINCT t.agent_id) AS agent_count,
+			COUNT(*) AS tx_count,
+			COALESCE(SUM(t.amount), 0) AS total_volume,
+			COALESCE(SUM(CASE WHEN t.type='cash_out' THEN t.amount ELSE 0 END), 0) AS total_cash_out,
+			COALESCE(SUM(CASE WHEN t.type='cash_in'  THEN t.amount ELSE 0 END), 0) AS total_cash_in
+		FROM transactions t
+		JOIN agents ag ON t.agent_id = ag.id
+		WHERE t.created_at >= ? AND ag.role = 'agent'
+		GROUP BY ag.area
+		ORDER BY total_cash_out DESC
+	`).all(since);
 };
 
 export {
@@ -862,4 +1159,5 @@ export {
 	createTransaction, getTransactions,
 	getAlerts, getAlertById, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts, VALID_TRANSITIONS,
 	getProjection,
+	getCrossProviderAccounts, getWhatIfProjection, getHotspotAreas,
 };

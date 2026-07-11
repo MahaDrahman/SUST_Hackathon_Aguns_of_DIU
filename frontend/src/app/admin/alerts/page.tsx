@@ -88,7 +88,19 @@ export default function AdminAlertsPage() {
       .catch(e => setError(e.message));
   };
 
-  useEffect(() => { refresh(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [filterSeverity, filterStatus, filterArea, filterType, prioritized]);
+  // Convenience: counts per type for the chip row
+  const refreshCounts = async () => {
+    try {
+      const all = await authedApi<Alert[]>('/operations/alerts?limit=500');
+      setAnomalyCount(all.filter(a => a.type === 'anomaly').length);
+      setLiquidityCount(all.filter(a => a.type === 'liquidity').length);
+    } catch {}
+  };
+
+  const [anomalyCount, setAnomalyCount] = useState(0);
+  const [liquidityCount, setLiquidityCount] = useState(0);
+
+  useEffect(() => { refresh(); refreshCounts(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [filterSeverity, filterStatus, filterArea, filterType, prioritized]);
 
   const areaOptions = useMemo(() => {
     return [...new Set(alerts.map(a => a.agent_area).filter(Boolean))] as string[];
@@ -210,6 +222,30 @@ export default function AdminAlertsPage() {
           <input type="checkbox" checked={prioritized} onChange={e => setPrioritized(e.target.checked)} className="rounded" />
           Sort by priority
         </label>
+      </div>
+
+      {/* Quick chips for the two alert sources — pure-math anomaly vs liquidity */}
+      <div className="flex flex-wrap gap-2 mb-4">
+        <button
+          onClick={() => setFilterType(filterType === 'anomaly' ? '' : 'anomaly')}
+          className={`text-xs px-3 py-1.5 rounded-full border ${
+            filterType === 'anomaly'
+              ? 'bg-purple-100 border-purple-300 text-purple-800 font-medium'
+              : 'bg-white border-zinc-200 text-zinc-600 hover:bg-zinc-50'
+          }`}
+        >
+          Anomaly (rule-based) · {anomalyCount}
+        </button>
+        <button
+          onClick={() => setFilterType(filterType === 'liquidity' ? '' : 'liquidity')}
+          className={`text-xs px-3 py-1.5 rounded-full border ${
+            filterType === 'liquidity'
+              ? 'bg-blue-100 border-blue-300 text-blue-800 font-medium'
+              : 'bg-white border-zinc-200 text-zinc-600 hover:bg-zinc-50'
+          }`}
+        >
+          Liquidity · {liquidityCount}
+        </button>
       </div>
 
       {/* Alert list */}

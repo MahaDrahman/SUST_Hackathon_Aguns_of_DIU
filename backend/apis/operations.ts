@@ -6,7 +6,7 @@ import {
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
 	getAlerts, getAlertById, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
-	getAgentById, getProjection,
+	getAgentById, getProjection, getCrossProviderAccounts, getWhatIfProjection, getHotspotAreas,
 } from '../schemas';
 import { decorateAlertWithExplanations } from '../utils/alert-decorator';
 
@@ -213,6 +213,26 @@ const getProjectionHandler = async (req: express.Request): Promise<object> => {
 	return projection;
 };
 
+const listCrossProviderAccounts = async (req: express.Request): Promise<object> => {
+	const minProviders = req.query.minProviders ? parseInt(req.query.minProviders as string) : undefined;
+	const since = req.query.since as string | undefined;
+	const limit = req.query.limit ? parseInt(req.query.limit as string) : undefined;
+	return getCrossProviderAccounts({ minProviders, since, limit });
+};
+
+const whatIfHandler = async (req: express.Request): Promise<object> => {
+	const agent_id = parseInt(req.params.agentId);
+	const body = (req.body || {}) as { shared_cash?: number; provider?: Record<number, number> };
+	const result = getWhatIfProjection(agent_id, body);
+	if (!result) throw new NotFound('Agent not found');
+	return result;
+};
+
+const listHotspots = async (req: express.Request): Promise<object> => {
+	const since = req.query.since as string | undefined;
+	return getHotspotAreas({ since });
+};
+
 const operationsApi = {
 	listProviders, addProvider,
 	getDrawer, setDrawer,
@@ -220,5 +240,6 @@ const operationsApi = {
 	sendTransaction, listTransactions,
 	listAlerts, getAlert: getAlertHandler, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen: markAlertSeenHandler,
 	getProjection: getProjectionHandler,
+	listCrossProviderAccounts, whatIf: whatIfHandler, listHotspots,
 };
 export default operationsApi;

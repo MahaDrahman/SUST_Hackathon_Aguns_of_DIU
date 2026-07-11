@@ -1,4 +1,4 @@
-import { Locale, explainLiquiditySharedCash, explainLiquidityProvider, explainDataStale, LiquidityEvidence, AnomalyEvidence } from './explanations';
+import { Locale, explainLiquiditySharedCash, explainLiquidityProvider, explainDataStale, explainAnomaly, LiquidityEvidence, AnomalyEvidence } from './explanations';
 
 /**
  * Decorate an alert row (as returned by the schema) with localized
@@ -28,9 +28,17 @@ export const decorateAlertWithExplanations = (alert: any): any => {
 				: explainLiquiditySharedCash(parsed as LiquidityEvidence, loc);
 		}
 	} else if (alert.type === 'anomaly' && parsed) {
-		const minutesSince = (parsed as any).minutes_since_last_tx ?? null;
-		for (const loc of locales) {
-			out[`explanation_${loc}`] = explainDataStale(loc, minutesSince);
+		const ev = parsed as any;
+		if (ev.subtype === 'rule_based') {
+			for (const loc of locales) {
+				out[`explanation_${loc}`] = explainAnomaly(ev as AnomalyEvidence, loc);
+			}
+		} else {
+			// 'data_stale' (or legacy alerts without a subtype)
+			const minutesSince = ev.minutes_since_last_tx ?? null;
+			for (const loc of locales) {
+				out[`explanation_${loc}`] = explainDataStale(loc, minutesSince);
+			}
 		}
 	}
 
