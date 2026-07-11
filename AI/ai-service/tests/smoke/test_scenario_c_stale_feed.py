@@ -5,6 +5,7 @@ Verifies:
   - recommended_confidence_cap is set to a non-None value
   - The data_quality_stale Bangla banner template fills
 """
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -53,9 +54,12 @@ def test_stale_nagad_is_flagged(db_conn, app_client):
 
 
 def test_data_quality_stale_bangla_banner_renders(app_client):
-    r = app_client.post("/narrate", json={
-        "template_key": "data_quality_stale",
-        "vars": {"provider_name": "Nagad"},
-    })
+    r = app_client.post(
+        "/narrate",
+        json={
+            "template_key": "data_quality_stale",
+            "vars": {"provider_name": "Nagad"},
+        },
+    )
     assert r.status_code == 200
     assert "Nagad" in r.json()["en"]

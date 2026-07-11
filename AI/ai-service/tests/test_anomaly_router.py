@@ -39,7 +39,7 @@ def _seed(conn, n_baseline, n_burst, status="success"):
     for d in range(7):
         for m in range(n_baseline // 7):
             conn.execute(
-                "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     f"T-base-{d}-{m}",
                     "AG-014",
@@ -54,7 +54,7 @@ def _seed(conn, n_baseline, n_burst, status="success"):
     burst_t = datetime(2026, 7, 11, 16, 5, 0)
     for i in range(n_burst):
         conn.execute(
-            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"T-burst-{i}",
                 "AG-014",
@@ -138,7 +138,7 @@ def test_composite_signal_present_when_2plus_distinct_fire(app_client):
             assert "REPEATED_AMOUNT" in a["composite_signal"]["co_occurring_types"]
 
 
-def test_response_includes_all_5_type_keys_in_openapi(app_client):
+def test_response_includes_all_11_type_keys_in_openapi(app_client):
     """Even before all detectors fire, OpenAPI advertises the union."""
     client, _ = app_client
     r = client.get("/openapi.json")
@@ -155,7 +155,13 @@ def test_response_includes_all_5_type_keys_in_openapi(app_client):
     assert set(type_enum) == {
         "VELOCITY_SPIKE",
         "REPEATED_AMOUNT",
-        "BALANCE_CONFLICT",
         "STRUCTURING_PATTERN",
+        "CIRCULAR_ACTIVITY",
+        "BALANCE_CONFLICT",
+        "ODD_HOUR_ACTIVITY",
+        "IMPLAUSIBLE_TRAVEL",
         "ABNORMAL_FAILURE_RATE",
+        "FAN_IN_PATTERN",
+        "RATIO_DRIFT",
+        "CROSS_PROVIDER_TIMING",
     }

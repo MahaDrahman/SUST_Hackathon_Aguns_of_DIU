@@ -6,6 +6,7 @@ The 'looks healthy total / bKash actually empty' demo. Verifies:
   - Aggregate warning is set
   - Bangla banner template fills cleanly
 """
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -17,10 +18,10 @@ def test_forecast_returns_four_provider_scopes(db_conn, app_client):
         "INSERT INTO balances(agent_id, provider_id, ts, current_balance) "
         "VALUES (?, ?, ?, ?)",
         [
-            ("AG-014", "bkash",  "2026-07-11T16:00:00", 8_000.0),
-            ("AG-014", "nagad",  "2026-07-11T16:00:00", 95_000.0),
+            ("AG-014", "bkash", "2026-07-11T16:00:00", 8_000.0),
+            ("AG-014", "nagad", "2026-07-11T16:00:00", 95_000.0),
             ("AG-014", "rocket", "2026-07-11T16:00:00", 47_000.0),
-            ("AG-014", "cash",   "2026-07-11T16:00:00", 50_000.0),
+            ("AG-014", "cash", "2026-07-11T16:00:00", 50_000.0),
         ],
     )
     db_conn.commit()
@@ -80,10 +81,13 @@ def test_forecast_ingest_updates_ewma_and_lowers_eta(db_conn, app_client):
 
 def test_bangla_banner_renders_for_urgent_eta(app_client):
     """The /narrate endpoint fills the template for the urgent ETA."""
-    r = app_client.post("/narrate", json={
-        "template_key": "forecast_warning_provider",
-        "vars": {"provider_name": "bKash", "eta_time": "5:20 PM"},
-    })
+    r = app_client.post(
+        "/narrate",
+        json={
+            "template_key": "forecast_warning_provider",
+            "vars": {"provider_name": "bKash", "eta_time": "5:20 PM"},
+        },
+    )
     assert r.status_code == 200
     data = r.json()
     assert "bKash" in data["en"]

@@ -30,7 +30,8 @@ def seeded_with_txs(seeded_db):
                 )
             )
     seeded_db.executemany(
-        "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows
+        "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
     )
     return seeded_db
 
@@ -41,7 +42,7 @@ def test_velocity_detector_fires_on_burst(seeded_with_txs):
     for i in range(12):
         repository.recent_transactions  # silence import
         seeded_with_txs.execute(
-            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"T-burst-{i}",
                 "AG-014",
@@ -70,7 +71,7 @@ def test_repeated_amounts_detector_fires_on_cluster(seeded_with_txs):
     now = datetime(2026, 7, 11, 16, 5, 0)
     for i in range(8):
         seeded_with_txs.execute(
-            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"T-rep-{i}",
                 "AG-014",
@@ -100,7 +101,7 @@ def test_balance_conflict_fires_on_mismatch(seeded_db):
         ("AG-014", "bkash", "2026-07-10T16:00:00", 8000.0),
     )
     seeded_db.executemany(
-        "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 "T-in",
@@ -145,7 +146,7 @@ def test_balance_conflict_quiet_when_consistent(seeded_db):
         ],
     )
     seeded_db.executemany(
-        "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 "T-in",

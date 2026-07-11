@@ -22,7 +22,8 @@ def app_client(monkeypatch, tmp_path):
     boot.executescript("""
 CREATE TABLE IF NOT EXISTS transactions (
     tx_id TEXT PRIMARY KEY, agent_id TEXT, provider_id TEXT,
-    ts TEXT, type TEXT, amount REAL, account_hash TEXT, status TEXT);
+    ts TEXT, type TEXT, amount REAL, account_hash TEXT, status TEXT,
+    sender_id TEXT, receiver_id TEXT, zone_id TEXT, customer_id TEXT);
 CREATE TABLE IF NOT EXISTS balances (
     agent_id TEXT, provider_id TEXT, ts TEXT,
     current_balance REAL, PRIMARY KEY (agent_id, provider_id, ts));

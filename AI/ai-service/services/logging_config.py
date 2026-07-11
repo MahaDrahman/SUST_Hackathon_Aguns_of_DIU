@@ -12,6 +12,7 @@ Always log:
 - Anomaly count returned (for /anomalies)
 - ETA returned (for /forecast)
 """
+
 from __future__ import annotations
 
 import json
@@ -24,13 +25,32 @@ from typing import Any, Dict
 # Keys we never want to copy from the LogRecord __dict__ into the JSON
 # payload — they're either redundant with the structured fields we always
 # emit (name, levelname, …) or carry objects that don't survive json.dumps.
-_RESERVED = frozenset({
-    "name", "msg", "args", "levelname", "levelno", "pathname",
-    "filename", "module", "exc_info", "exc_text", "stack_info",
-    "lineno", "funcName", "created", "msecs", "relativeCreated",
-    "thread", "threadName", "processName", "process",
-    "message", "taskName",
-})
+_RESERVED = frozenset(
+    {
+        "name",
+        "msg",
+        "args",
+        "levelname",
+        "levelno",
+        "pathname",
+        "filename",
+        "module",
+        "exc_info",
+        "exc_text",
+        "stack_info",
+        "lineno",
+        "funcName",
+        "created",
+        "msecs",
+        "relativeCreated",
+        "thread",
+        "threadName",
+        "processName",
+        "process",
+        "message",
+        "taskName",
+    }
+)
 
 
 class JsonFormatter(logging.Formatter):

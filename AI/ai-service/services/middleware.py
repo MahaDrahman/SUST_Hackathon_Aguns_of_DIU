@@ -7,6 +7,7 @@ One middleware is registered globally; every request gets:
 PII safety: never log request bodies. The access log only carries
 method, path, status_code, duration_ms, and request_id.
 """
+
 from __future__ import annotations
 
 import logging

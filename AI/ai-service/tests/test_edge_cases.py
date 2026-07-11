@@ -1,5 +1,6 @@
 """Edge-case sweep — every documented limitation has a corresponding
 test that proves the service behaves correctly under it."""
+
 from __future__ import annotations
 
 from datetime import datetime, timedelta
@@ -16,12 +17,16 @@ def test_empty_db_cold_start_returns_known_state(seeded_db):
     """Brand-new agent, zero transactions. ETA None or 0, confidence LOW
     or UNKNOWN, no crash."""
     result = forecaster.project_eta(
-        seeded_db, "AG-014", ProviderEnum.BKASH,
+        seeded_db,
+        "AG-014",
+        ProviderEnum.BKASH,
         now=datetime(2026, 7, 11, 16, 0, 0),
     )
     # Confidence must be UNKNOWN or LOW on cold start, never HIGH
-    assert result["confidence"] in (ConfidenceEnum.UNKNOWN.value,
-                                    ConfidenceEnum.LOW.value)
+    assert result["confidence"] in (
+        ConfidenceEnum.UNKNOWN.value,
+        ConfidenceEnum.LOW.value,
+    )
     # ETA may be None or 0 (no rate history); but never negative
     eta = result["eta_minutes"]
     if eta is not None:
@@ -35,7 +40,9 @@ def test_zero_balance_surfaces_warning(seeded_db):
         ("bkash",),
     )
     result = forecaster.project_eta(
-        seeded_db, "AG-014", ProviderEnum.BKASH,
+        seeded_db,
+        "AG-014",
+        ProviderEnum.BKASH,
         now=datetime(2026, 7, 11, 16, 0, 0),
     )
     assert result["current_balance"] == 0.0
@@ -51,7 +58,9 @@ def test_negative_balance_clamped_not_propagated(seeded_db):
         ("bkash",),
     )
     result = forecaster.project_eta(
-        seeded_db, "AG-014", ProviderEnum.BKASH,
+        seeded_db,
+        "AG-014",
+        ProviderEnum.BKASH,
         now=datetime(2026, 7, 11, 16, 0, 0),
     )
     # Negative upstream data is clamped; never propagated
@@ -67,7 +76,10 @@ def test_very_large_transaction_does_not_overflow(seeded_db):
     t0 = datetime(2026, 7, 11, 16, 0, 0)
     forecaster.update_ewma("AG-014", ProviderEnum.BKASH, 10_000_000.0, t0)
     result = forecaster.project_eta(
-        seeded_db, "AG-014", ProviderEnum.BKASH, now=t0,
+        seeded_db,
+        "AG-014",
+        ProviderEnum.BKASH,
+        now=t0,
     )
     # burn_rate should at least reflect the high tx (or be capped / NaN-safe)
     assert result["burn_rate_bdt_per_min"] >= 0.0
@@ -102,7 +114,9 @@ def test_ewma_handles_year_apart_transactions():
     t0 = datetime(2025, 1, 1, 12, 0, 0)
     forecaster.update_ewma("AG-014", ProviderEnum.BKASH, 100.0, t0)
     forecaster.update_ewma(
-        "AG-014", ProviderEnum.BKASH, 200.0,
+        "AG-014",
+        ProviderEnum.BKASH,
+        200.0,
         t0 + timedelta(days=365),
     )
     # No crash, state is consistent
@@ -131,7 +145,9 @@ def test_repository_handles_missing_balance(db_conn):
 def test_repository_empty_transactions(db_conn):
     """An agent with no transactions should return an empty list."""
     rows = repository.recent_transactions(
-        db_conn, "AG-MISSING", ProviderEnum.BKASH,
+        db_conn,
+        "AG-MISSING",
+        ProviderEnum.BKASH,
         since=datetime(2026, 7, 11, 0, 0, 0),
     )
     assert rows == []

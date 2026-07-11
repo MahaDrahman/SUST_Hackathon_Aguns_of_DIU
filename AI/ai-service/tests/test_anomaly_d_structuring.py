@@ -11,7 +11,7 @@ def test_structuring_fires_on_split_above_threshold(seeded_db):
     now = datetime(2026, 7, 11, 16, 5, 0)
     for i in range(5):
         seeded_db.execute(
-            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"T-struct-{i}",
                 "AG-014",
@@ -37,7 +37,7 @@ def test_structuring_fires_on_split_above_threshold(seeded_db):
 def test_structuring_does_not_fire_on_single_large_tx(seeded_db):
     now = datetime(2026, 7, 11, 16, 5, 0)
     seeded_db.execute(
-        "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
             "T-big",
             "AG-014",
@@ -57,7 +57,7 @@ def test_structuring_does_not_fire_below_threshold_total(seeded_db):
     now = datetime(2026, 7, 11, 16, 5, 0)
     for i in range(4):
         seeded_db.execute(
-            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"T-small-{i}",
                 "AG-014",
@@ -79,7 +79,7 @@ def test_structuring_only_considers_cash_out_and_send(seeded_db):
     now = datetime(2026, 7, 11, 16, 5, 0)
     for i in range(5):
         seeded_db.execute(
-            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"T-refill-{i}",
                 "AG-014",
@@ -101,7 +101,7 @@ def test_structuring_severity_escalates_at_high_total(seeded_db):
     now = datetime(2026, 7, 11, 16, 5, 0)
     for i in range(10):
         seeded_db.execute(
-            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"T-high-{i}",
                 "AG-014",
@@ -126,7 +126,7 @@ def test_structuring_output_passes_pydantic_schema(seeded_db):
     now = datetime(2026, 7, 11, 16, 5, 0)
     for i in range(5):
         seeded_db.execute(
-            "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 f"T-s-{i}",
                 "AG-014",

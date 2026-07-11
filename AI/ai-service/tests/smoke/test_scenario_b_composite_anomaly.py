@@ -4,9 +4,8 @@ Verifies:
   - /anomalies/{agent_id}/{provider_id} returns one or more anomalies
   - The Bangla explanation in the composite template fills
 """
-from __future__ import annotations
 
-from datetime import datetime, timedelta
+from __future__ import annotations
 
 
 def test_anomalies_endpoint_returns_valid_list(db_conn, app_client):
@@ -24,10 +23,13 @@ def test_anomalies_endpoint_returns_valid_list(db_conn, app_client):
 
 
 def test_composite_bangla_template_renders(app_client):
-    r = app_client.post("/narrate", json={
-        "template_key": "anomaly_composite",
-        "vars": {},
-    })
+    r = app_client.post(
+        "/narrate",
+        json={
+            "template_key": "anomaly_composite",
+            "vars": {},
+        },
+    )
     assert r.status_code == 200
     # Template renders in both languages without error
     assert r.json()["en"] != ""
@@ -48,6 +50,5 @@ def test_no_forbidden_language_in_templates():
             lower = msg.lower()
             for word in forbidden:
                 assert word not in lower, (
-                    f"Forbidden word '{word}' in {fname} template "
-                    f"'{key}': {msg!r}"
+                    f"Forbidden word '{word}' in {fname} template '{key}': {msg!r}"
                 )
