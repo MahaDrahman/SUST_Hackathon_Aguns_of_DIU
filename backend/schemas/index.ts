@@ -405,12 +405,30 @@ const getProjection = (agent_id: number): ProjectionResult | null => {
 	const net_cash_depletion_rate = minutes_elapsed > 0 ? (cashFlow.total_out - cashFlow.total_in) / minutes_elapsed : 0;
 	const tx_count = cashFlow.tx_count;
 
+	// Staleness check: reduce confidence when data is older than threshold
+	const lastTx = db.prepare(`
+		SELECT created_at FROM transactions WHERE agent_id = ? ORDER BY created_at DESC LIMIT 1
+	`).get(agent_id) as { created_at: string } | undefined;
+
+	let staleness_penalty = 0;
+	if (lastTx) {
+		const lastTime = new Date(lastTx.created_at + 'Z').getTime();
+		const ageMinutes = (Date.now() - lastTime) / 60000;
+		// Every 15 min of staleness past 30 min threshold drops confidence by 0.2
+		if (ageMinutes > 30) {
+			staleness_penalty = Math.min(Math.floor((ageMinutes - 30) / 15) * 0.2, 0.8);
+		}
+	} else {
+		// No transactions at all — data is completely missing
+		staleness_penalty = 0.8;
+	}
+
 	// Shared cash projection: cash_out - cash_in depletes physical cash
 	const cash_exhaustion_minutes = net_cash_depletion_rate > 0 ? shared_cash / net_cash_depletion_rate : null;
 	const cash_exhaustion_at = cash_exhaustion_minutes !== null
 		? new Date(Date.now() + cash_exhaustion_minutes * 60 * 1000).toISOString()
 		: null;
-	const cash_confidence = Math.min(tx_count / 10, 1);
+	const cash_confidence = Math.max(0, Math.min(tx_count / 10, 1) - staleness_penalty);
 
 	// Per-provider projections: cash_in increases e-money, cash_out decreases it
 	const provider_projections = providers.map(p => {
@@ -427,6 +445,25 @@ const getProjection = (agent_id: number): ProjectionResult | null => {
 			? new Date(Date.now() + exhaustion_minutes * 60 * 1000).toISOString()
 			: null;
 
+		// Per-provider staleness
+		let p_staleness = 0;
+		if (flow) {
+			const pLastTx = db.prepare(`
+				SELECT created_at FROM transactions WHERE agent_id = ? AND provider_id = ? ORDER BY created_at DESC LIMIT 1
+			`).get(agent_id, p.id) as { created_at: string } | undefined;
+			if (pLastTx) {
+				const pAgeMinutes = (Date.now() - new Date(pLastTx.created_at + 'Z').getTime()) / 60000;
+				if (pAgeMinutes > 30) {
+					p_staleness = Math.min(Math.floor((pAgeMinutes - 30) / 15) * 0.2, 0.8);
+				}
+			} else {
+				p_staleness = 0.8;
+			}
+		} else {
+			// No transactions for this provider at all
+			p_staleness = 0.8;
+		}
+
 		return {
 			provider_id: p.id,
 			provider_name: p.name,
@@ -434,7 +471,7 @@ const getProjection = (agent_id: number): ProjectionResult | null => {
 			e_money_balance: balance,
 			exhaustion_minutes,
 			exhaustion_at,
-			confidence: Math.min((flow ? flow.tx_count : 0) / 6, 1),
+			confidence: Math.max(0, Math.min((flow ? flow.tx_count : 0) / 6, 1) - p_staleness),
 			net_depletion_rate: Math.round(net_e_money_depletion_rate * 100) / 100,
 		};
 	});
