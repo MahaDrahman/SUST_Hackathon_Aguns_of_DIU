@@ -1,248 +1,443 @@
-"""Pure EWMA forecaster — no Prophet, no training, no model cache.
+"""Forecasting service.
 
-Predicts hourly cash-out drain using:
-  1. EWMA on daily history → predicted daily total
-  2. Profile expansion → 24 hourly values
-  3. Confidence from EWMA residual variance
-  4. ETA from predicted hourly rate vs. current balance
+Implements the refined plan §3 model:
+  - EWMA burn-rate (§3.2)
+  - Seasonal-naive blend (§3.3)
+  - Regime detection (§3.5)
+  - Regime-aware quantile bands (§3.5)
+  - Band-derived confidence (§3.6)
 
-Usage:
-    from services.forecaster import forecast
+Every function is pure (no side effects) except `update_ewma`, which
+mutates module-level state. That mutation is the *only* place historical
+state changes; it is called from a request hook in routers/forecast.py
+(chunk 05). Tests can thus exercise the rest of the math without writing
+to any state.
 
-    result = forecast(
-        conn,
-        agent_id="AG-014",
-        provider_id="bkash",
-        current_balance=20000.0,
-    )
+Cross-refs:
+  - Seasonal bucketing uses day_type() from calendars/bd_holidays.py
+    (chunk 03).
+  - All DB reads go through data_access/repository.py (chunk 03).
+  - Response shape is models.schemas.ForecastResponse (chunk 02).
 """
 
 from __future__ import annotations
 
-import logging
-from datetime import datetime, timezone
-from typing import Dict, List, Optional
+import math
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from statistics import mean, stdev
+from typing import Deque, Dict, Optional
 
-from data_access.repository import load_daily_drain_history
-from models.enums import ConfidenceEnum, ProviderEnum, RegimeEnum, ScopeEnum
-from models.schemas import ForecastResponse
-from services.confidence import label_from_band
-from services.naive_baseline import (
-    EWMA_ALPHA,
-    ewma_cv_from_residuals,
-    ewma_forecast_minutes_remaining,
-    ewma_predict_daily,
-    expand_daily_to_hourly,
+import numpy as np
+
+from calendars.bd_holidays import day_type as _calendar_day_type
+from data_access import repository
+from models.enums import (
+    ConfidenceEnum,
+    ProviderEnum,
+    RegimeEnum,
 )
 
-logger = logging.getLogger(__name__)
 
-# Safety threshold for ETA calculation (BDT)
-SAFETY_THRESHOLD = 5_000.0
+# -----------------------------
+# Constants — see refined plan §3.2–3.6
+# -----------------------------
+HALF_LIFE_MINUTES = 45.0
+LONG_N = 500
+SHORT_N = 30
+SEASONAL_LOOKBACK_DAYS = 14
+SEASONAL_MATURITY_COUNT = 10
+MIN_HIGH_TX = 10
+MIN_MED_TX = 3
+OFF_HOURS = range(0, 6)  # 00:00–06:00 local
+EPSILON = 1e-6
 
-# Minimum daily points to produce a meaningful forecast
-MIN_DAILY_POINTS = 3
-
-
-def _parse_daily(raw: List[Dict]):
-    """Convert repository dicts [{'ds': str, 'y': float}] → DataFrame."""
-    import pandas as pd
-
-    if not raw:
-        return pd.DataFrame(columns=["ds", "y"])
-    df = pd.DataFrame(raw)
-    df["ds"] = pd.to_datetime(df["ds"])
-    df["y"] = df["y"].astype(float)
-    return df.sort_values("ds").reset_index(drop=True)
+STALE_THRESHOLD_MIN_FLOOR = 5  # reused for confidence downgrade tests
 
 
-def _confidence_from_cv(cv: float) -> ConfidenceEnum:
-    if cv < 0.15:
-        return ConfidenceEnum.HIGH
-    elif cv < 0.35:
-        return ConfidenceEnum.MEDIUM
-    else:
-        return ConfidenceEnum.LOW
+# -----------------------------
+# Module-level per-entity state. Mutated only by update_ewma().
+# -----------------------------
+_ewma_state: Dict[str, Dict] = {}  # {"rate": float, "last_ts": datetime}
+_long_history: Dict[str, Deque[float]] = {}  # deque(maxlen=LONG_N)
+_short_history: Dict[str, Deque[float]] = {}  # deque(maxlen=SHORT_N)
+_seasonal_buckets: Dict[str, Dict[str, Deque[float]]] = {}  # key -> bucket -> deque
 
 
-def _regime_from_cv(cv: float) -> RegimeEnum:
-    if cv < 0.25:
-        return RegimeEnum.NORMAL
-    else:
-        return RegimeEnum.VOLATILE
+def reset_state() -> None:
+    """For tests only. Production code never calls this."""
+    _ewma_state.clear()
+    _long_history.clear()
+    _short_history.clear()
+    _seasonal_buckets.clear()
 
 
-def _resolve_demand_mult(
-    query_demand_mult: float,
-    provider_id: str,
-    demand_mult_provider: Optional[str] = None,
-) -> float:
-    if demand_mult_provider:
-        for part in demand_mult_provider.split(","):
-            if ":" in part:
-                k, v = part.split(":", 1)
-                if k.strip() == provider_id:
-                    try:
-                        return float(v.strip())
-                    except ValueError:
-                        pass
-    return query_demand_mult
+# -----------------------------
+# Helpers
+# -----------------------------
+def _key(agent_id: str, provider_id: ProviderEnum) -> str:
+    return f"{agent_id}:{provider_id.value}"
 
 
-def forecast(
-    conn,
-    *,
+def _downgrade(c: ConfidenceEnum) -> ConfidenceEnum:
+    order = [
+        ConfidenceEnum.HIGH,
+        ConfidenceEnum.MEDIUM,
+        ConfidenceEnum.LOW,
+        ConfidenceEnum.UNKNOWN,
+    ]
+    return order[min(order.index(c) + 1, len(order) - 1)]
+
+
+def _day_type(now: datetime) -> str:
+    return _calendar_day_type(now.date())
+
+
+def _bucket_key(now: datetime) -> str:
+    return f"{now.hour}:{_day_type(now)}"
+
+
+# -----------------------------
+# State update — called from routers/forecast.py on each ingest.
+# -----------------------------
+def update_ewma(
     agent_id: str,
-    provider_id: str,
-    current_balance: float,
+    provider_id: ProviderEnum,
+    tx_amount_signed: float,
+    ts: datetime,
+) -> float:
+    """Refined plan §3.2.
+
+    v > 0 for drain (cash_out/send); v < 0 for refill (cash_in/refill).
+    Returns the new EWMA rate (BDT / minute).
+    """
+    key = _key(agent_id, provider_id)
+    state = _ewma_state.setdefault(key, {"rate": 0.0, "last_ts": ts})
+    dt_minutes = max((ts - state["last_ts"]).total_seconds() / 60.0, EPSILON)
+    alpha = 1.0 - math.exp(-dt_minutes / HALF_LIFE_MINUTES)
+    instantaneous = tx_amount_signed / dt_minutes
+    state["rate"] = alpha * instantaneous + (1.0 - alpha) * state["rate"]
+    state["last_ts"] = ts
+
+    _long_history.setdefault(key, deque(maxlen=LONG_N)).append(state["rate"])
+    _short_history.setdefault(key, deque(maxlen=SHORT_N)).append(state["rate"])
+    bucket = _seasonal_buckets.setdefault(key, {})
+    bucket.setdefault(_bucket_key(ts), deque(maxlen=200)).append(state["rate"])
+
+    return state["rate"]
+
+
+# -----------------------------
+# Component computations (all pure)
+# -----------------------------
+def compute_seasonal_rate(
+    agent_id: str,
+    provider_id: ProviderEnum,
+    now: datetime,
+) -> Optional[Dict]:
+    """Returns {'rate', 'sample_count'} or None if no history."""
+    key = _key(agent_id, provider_id)
+    bucket = _seasonal_buckets.get(key, {}).get(_bucket_key(now))
+    if not bucket:
+        return None
+    return {"rate": mean(bucket), "sample_count": len(bucket)}
+
+
+def compute_regime(agent_id: str, provider_id: ProviderEnum) -> RegimeEnum:
+    """Refined plan §3.5.
+
+    Requires >=10 long-history points and >=5 short-history points to
+    produce a real regime verdict; otherwise returns NORMAL (safe default).
+    Add hysteresis (refined plan risk #9) only if flip-flopping is observed
+    in test runs.
+    """
+    key = _key(agent_id, provider_id)
+    long_h = _long_history.get(key)
+    short_h = _short_history.get(key)
+    if not long_h or not short_h or len(long_h) < 10 or len(short_h) < 5:
+        return RegimeEnum.NORMAL
+    baseline_vol = stdev(long_h) / (abs(mean(long_h)) + EPSILON)
+    recent_vol = stdev(short_h) / (abs(mean(short_h)) + EPSILON)
+    return RegimeEnum.VOLATILE if recent_vol > 1.5 * baseline_vol else RegimeEnum.NORMAL
+
+
+def compute_quantile_bands(
+    balance: float,
+    regime: RegimeEnum,
+    agent_id: str,
+    provider_id: ProviderEnum,
+) -> Dict[str, Optional[float]]:
+    """{'p10','p50','p90'} — ETA minutes (already inverted)."""
+    key = _key(agent_id, provider_id)
+    source = (
+        _short_history.get(key)
+        if regime == RegimeEnum.VOLATILE
+        else _long_history.get(key)
+    )
+    if not source or len(source) < 3 or balance <= 0:
+        return {"p10": None, "p50": None, "p90": None}
+    arr = np.array(source)
+    p10, p50, p90 = np.percentile(arr, [10, 50, 90])
+    if p10 <= 0:
+        # prevent division by zero in the inversion
+        p10 = EPSILON
+    return {
+        "p10": balance / p90,  # optimistic (drains faster)
+        "p50": balance / p50,
+        "p90": balance / p10,  # conservative (drains slower)
+    }
+
+
+def compute_confidence(
+    cv: Optional[float],
+    tx_count: int,
+    feed_status: str,  # "FRESH" | "STALE" | "UNKNOWN"
+    regime: RegimeEnum,
+    is_off_hours: bool,
+) -> ConfidenceEnum:
+    """Refined plan §3.6 — band-derived, with tx_count floor and downgrade rules."""
+    if tx_count == 0 or cv is None:
+        return ConfidenceEnum.UNKNOWN
+    if cv < 0.3 and tx_count >= MIN_HIGH_TX:
+        conf: ConfidenceEnum = ConfidenceEnum.HIGH
+    elif cv < 0.7 and tx_count >= MIN_MED_TX:
+        conf = ConfidenceEnum.MEDIUM
+    elif cv < 1.5 or (1 <= tx_count < MIN_MED_TX):
+        conf = ConfidenceEnum.LOW
+    else:
+        conf = ConfidenceEnum.UNKNOWN
+
+    if feed_status == "STALE":
+        conf = _downgrade(conf)
+    elif feed_status == "UNKNOWN":
+        conf = ConfidenceEnum.UNKNOWN
+    if regime == RegimeEnum.VOLATILE:
+        conf = _downgrade(conf)
+    if is_off_hours and tx_count < MIN_MED_TX:
+        conf = _downgrade(conf)
+    return conf
+
+
+def _build_confidence_reason(
+    cv: Optional[float],
+    tx_count: int,
+    feed_status: str,
+    regime: RegimeEnum,
+) -> str:
+    parts = []
+    if cv is None:
+        parts.append("no band could be computed (insufficient rate history)")
+    else:
+        parts.append(f"band coefficient of variation = {cv:.2f}")
+    parts.append(f"{tx_count} transactions in last 2h")
+    if feed_status == "STALE":
+        parts.append("provider feed stale")
+    if regime == RegimeEnum.VOLATILE:
+        parts.append("recent activity volatile")
+    return "; ".join(parts)
+
+
+# -----------------------------
+# What-if multipliers
+# -----------------------------
+def _parse_provider_multiplier(spec: Optional[str]) -> Dict[ProviderEnum, float]:
+    """Parses 'bkash:2.5,nagad:1.0,rocket:1.0' into a dict.
+
+    Unknown provider IDs are skipped silently — defensive, since the router
+    validates the spec before calling.
+    """
+    out: Dict[ProviderEnum, float] = {}
+    if not spec:
+        return out
+    for part in spec.split(","):
+        if ":" not in part:
+            continue
+        name, val = part.split(":", 1)
+        try:
+            pid = ProviderEnum(name.strip())
+            out[pid] = float(val)
+        except (ValueError, KeyError):
+            continue
+    return out
+
+
+# -----------------------------
+# Top-level projection — the entry point used by routers/forecast.py
+# -----------------------------
+def project_eta(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    scope: str = "provider",
+    now: Optional[datetime] = None,
     demand_mult: float = 1.0,
     demand_mult_provider: Optional[str] = None,
-    periods_hours: int = 6,
-) -> ForecastResponse:
-    """Generate an EWMA-based forecast for (agent, provider).
-
-    Pipeline:
-      1. Load daily drain history from DB
-      2. EWMA predict next day's total
-      3. Expand daily → hourly via MFS 24h profile
-      4. Compute confidence, regime, ETA
-      5. Fill ForecastResponse
+) -> Dict:
+    """Compute the forecast for one (agent, provider). Returns a dict that
+    matches models.schemas.ForecastResponse so the router can pass it
+    straight into `ForecastResponse.model_validate(...)`.
     """
-    resolved_mult = _resolve_demand_mult(demand_mult, provider_id, demand_mult_provider)
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
 
-    # Load daily history
-    raw = load_daily_drain_history(conn, agent_id, provider_id, days=365)
-    history = _parse_daily(raw)
+    # --- read balance (clamp negative upstream data; never propagate a
+    # negative ETA; never throw on missing rows → treat as 0 with warning)
+    balance = repository.current_balance(conn, agent_id, provider_id)
+    if balance is None:
+        balance = 0.0
+    if balance < 0:
+        balance = 0.0
 
-    if len(history) < MIN_DAILY_POINTS:
-        return _empty_response(
-            agent_id=agent_id,
-            provider_id=provider_id,
-            current_balance=current_balance,
-            demand_multiplier=resolved_mult,
-            now=now,
-            warning=(
-                f"Insufficient history: {len(history)} daily points "
-                f"< {MIN_DAILY_POINTS} minimum."
-            ),
+    # --- tx count in the standard 120-min window (display/back-compat)
+    tx_count = len(
+        repository.recent_transactions(
+            conn,
+            agent_id,
+            provider_id,
+            now - timedelta(minutes=120),
         )
-
-    # ── Step 1: EWMA daily prediction ──────────────────────────────
-    daily_pred = ewma_predict_daily(history, periods_days=1)
-    daily_total = float(daily_pred["yhat"].iloc[0])
-    daily_lower = float(daily_pred["yhat_lower"].iloc[0])
-    daily_upper = float(daily_pred["yhat_upper"].iloc[0])
-
-    # ── Step 2: Expand to hourly via profile ───────────────────────
-    hourly = expand_daily_to_hourly(daily_total * resolved_mult)
-    hourly_lower = expand_daily_to_hourly(daily_lower * resolved_mult)
-    hourly_upper = expand_daily_to_hourly(daily_upper * resolved_mult)
-
-    # First-hour values
-    burn_rate_hourly = max(0.0, hourly[0])
-    burn_rate_per_min = burn_rate_hourly / 60.0
-
-    p10 = max(0.0, hourly_lower[0])
-    p50 = burn_rate_hourly
-    p90 = max(0.0, hourly_upper[0])
-
-    # ── Step 3: Confidence & regime from EWMA CV ───────────────────
-    cv = ewma_cv_from_residuals(history, alpha=EWMA_ALPHA)
-    confidence_enum = _confidence_from_cv(cv)
-    regime_enum = _regime_from_cv(cv)
-
-    # Also use PI-width ratio for the confidence reason string
-    conf_label = label_from_band(p10, p50, p90)
-
-    # ── Step 4: ETA ────────────────────────────────────────────────
-    eta_minutes = ewma_forecast_minutes_remaining(
-        current_balance_bdt=current_balance,
-        predicted_hourly_bdt=burn_rate_hourly,
-        safety_threshold_bdt=SAFETY_THRESHOLD,
     )
 
-    # Per-percentile ETAs
-    eta_p10_minutes = None
-    eta_p50_minutes = None
-    eta_p90_minutes = None
-    if p10 > 1e-6:
-        eta_p10_minutes = max(0.0, (current_balance - SAFETY_THRESHOLD) / (p10 / 60.0))
-    if p50 > 1e-6:
-        eta_p50_minutes = max(0.0, (current_balance - SAFETY_THRESHOLD) / (p50 / 60.0))
-    if p90 > 1e-6:
-        eta_p90_minutes = max(0.0, (current_balance - SAFETY_THRESHOLD) / (p90 / 60.0))
+    # --- EWMA component (state already populated by update_ewma calls)
+    key = _key(agent_id, provider_id)
+    ewma_component = _ewma_state.get(key, {"rate": 0.0})["rate"]
 
-    # ── Step 5: Warning ────────────────────────────────────────────
-    warning = None
-    if cv >= 0.35:
-        warning = f"High volatility (CV={cv:.2f}) — forecast may be unreliable"
-    elif len(history) < 14:
-        warning = f"Limited history ({len(history)} days) — patterns may be unstable"
+    # --- Seasonal component & weight
+    seasonal = compute_seasonal_rate(agent_id, provider_id, now)
+    if seasonal is None:
+        seasonal_component: Optional[float] = None
+        seasonal_weight = 0.0
+    else:
+        seasonal_component = seasonal["rate"]
+        seasonal_weight = min(seasonal["sample_count"] / SEASONAL_MATURITY_COUNT, 0.6)
 
-    # ── Step 6: EWMA component (for transparency) ──────────────────
-    # The EWMA daily rate divided by 60 gives per-minute, but the
-    # ewma_component field is the EWMA's contribution to hourly rate.
-    ewma_component = burn_rate_hourly
+    # --- Per-provider what-if multiplier (overrides uniform if present)
+    provider_mults = _parse_provider_multiplier(demand_mult_provider)
+    effective_mult = provider_mults.get(provider_id, demand_mult)
 
-    return ForecastResponse(
-        agent_id=agent_id,
-        scope=ScopeEnum.PROVIDER,
-        provider_id=ProviderEnum(provider_id),
-        current_balance=max(0.0, current_balance),
-        burn_rate_bdt_per_min=round(burn_rate_per_min, 4),
-        ewma_component=round(ewma_component, 4),
-        seasonal_component=None,  # no seasonal model in pure EWMA
-        seasonal_weight=0.0,
-        regime=regime_enum,
-        eta_minutes=round(eta_minutes, 1) if eta_minutes is not None else None,
-        eta_p10_minutes=round(eta_p10_minutes, 1)
-        if eta_p10_minutes is not None
-        else None,
-        eta_p50_minutes=round(eta_p50_minutes, 1)
-        if eta_p50_minutes is not None
-        else None,
-        eta_p90_minutes=round(eta_p90_minutes, 1)
-        if eta_p90_minutes is not None
-        else None,
-        confidence=confidence_enum,
-        confidence_reason=f"EWMA CV={cv:.3f}, PI width ratio={conf_label.pi_width_ratio:.3f}",
-        coefficient_of_variation=round(cv, 4),
-        warning=warning,
-        demand_multiplier=resolved_mult,
-        window_minutes=1440,  # 24h — EWMA uses daily window
-        computed_at=now,
-    )
+    # --- Blend
+    blended_rate = (
+        seasonal_weight * (seasonal_component or 0.0)
+        + (1.0 - seasonal_weight) * ewma_component
+    ) * effective_mult
+
+    # --- Regime + bands
+    regime = compute_regime(agent_id, provider_id)
+    bands = compute_quantile_bands(balance, regime, agent_id, provider_id)
+
+    eta = (balance / blended_rate) if (blended_rate > 0 and balance > 0) else None
+    cv: Optional[float] = None
+    if bands["p10"] is not None and bands["p50"] not in (None, 0):
+        cv = (bands["p90"] - bands["p10"]) / (2.0 * bands["p50"])
+
+    # --- Feed status — chunk 11 owns the real implementation; the
+    # forecaster must not read provider_feeds directly. We expose a
+    # default of FRESH here; the router layers in the actual status
+    # before calling compute_confidence().
+    feed_status = "FRESH"
+
+    is_off_hours = now.hour in OFF_HOURS
+    confidence = compute_confidence(cv, tx_count, feed_status, regime, is_off_hours)
+
+    warning: Optional[str] = None
+    if blended_rate <= 0:
+        warning = "stable or refilling; no shortage expected"
+    elif balance == 0:
+        warning = "balance already zero — urgent"
+    elif regime == RegimeEnum.VOLATILE:
+        warning = "recent activity is more volatile than usual; estimate less certain"
+    elif tx_count < MIN_MED_TX:
+        warning = "few recent transactions; estimate unreliable"
+
+    return {
+        "agent_id": agent_id,
+        "scope": scope,
+        "provider_id": provider_id.value if scope == "provider" else None,
+        "current_balance": balance,
+        "burn_rate_bdt_per_min": blended_rate,
+        "ewma_component": ewma_component,
+        "seasonal_component": seasonal_component,
+        "seasonal_weight": seasonal_weight,
+        "regime": regime.value,
+        "eta_minutes": eta,
+        "eta_p10_minutes": bands["p10"],
+        "eta_p50_minutes": bands["p50"],
+        "eta_p90_minutes": bands["p90"],
+        "confidence": confidence.value,
+        "confidence_reason": _build_confidence_reason(
+            cv, tx_count, feed_status, regime
+        ),
+        "coefficient_of_variation": cv,
+        "warning": warning,
+        "demand_multiplier": effective_mult,
+        "window_minutes": 120,
+        "computed_at": now,
+    }
 
 
-def _empty_response(
-    *,
+# -----------------------------
+# Variants — used by the ablation test (§7.5)
+# -----------------------------
+def project_eta_naive_tumbling(
+    conn,
     agent_id: str,
-    provider_id: str,
-    current_balance: float,
-    demand_multiplier: float,
-    now: datetime,
-    warning: str,
-) -> ForecastResponse:
-    return ForecastResponse(
-        agent_id=agent_id,
-        scope=ScopeEnum.PROVIDER,
-        provider_id=ProviderEnum(provider_id),
-        current_balance=max(0.0, current_balance),
-        burn_rate_bdt_per_min=0.0,
-        ewma_component=0.0,
-        seasonal_component=None,
-        seasonal_weight=0.0,
-        regime=RegimeEnum.NORMAL,
-        eta_minutes=None,
-        eta_p10_minutes=None,
-        eta_p50_minutes=None,
-        eta_p90_minutes=None,
-        confidence=ConfidenceEnum.LOW,
-        confidence_reason="Insufficient data",
-        coefficient_of_variation=None,
-        warning=warning,
-        demand_multiplier=demand_multiplier,
-        window_minutes=0,
-        computed_at=now,
+    provider_id: ProviderEnum,
+    window_min: int = 120,
+    now: Optional[datetime] = None,
+) -> Dict:
+    """Original-plan fallback: flat tumbling-window mean, no EWMA, no
+    seasonal blend, no quantile bands, no band-derived confidence.
+
+    Used ONLY by the ablation study (chunk 14 + tests/test_forecaster_
+    ablation.py). Not exposed via any router.
+    """
+    now = now or datetime.now(timezone.utc)
+    txs = repository.recent_transactions(
+        conn,
+        agent_id,
+        provider_id,
+        now - timedelta(minutes=window_min),
     )
+    total_drain = sum(t["amount"] for t in txs if t["type"] in ("cash_out", "send"))
+    balance = repository.current_balance(conn, agent_id, provider_id) or 0.0
+    rate = total_drain / max(window_min, 1)
+    eta = balance / rate if rate > 0 and balance > 0 else None
+    return {
+        "agent_id": agent_id,
+        "scope": "provider",
+        "provider_id": provider_id.value,
+        "current_balance": balance,
+        "burn_rate_bdt_per_min": rate,
+        "ewma_component": rate,
+        "seasonal_component": None,
+        "seasonal_weight": 0.0,
+        "regime": RegimeEnum.NORMAL.value,
+        "eta_minutes": eta,
+        "eta_p10_minutes": None,
+        "eta_p50_minutes": None,
+        "eta_p90_minutes": None,
+        "confidence": ConfidenceEnum.MEDIUM.value,  # a guess
+        "confidence_reason": "naive tumbling-window mean — no band; tx_count-driven heuristic",
+        "coefficient_of_variation": None,
+        "warning": None if rate > 0 else "no recent activity",
+        "demand_multiplier": 1.0,
+        "window_minutes": window_min,
+        "computed_at": now,
+    }
+
+
+def project_eta_ewma_only(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    now: Optional[datetime] = None,
+) -> Dict:
+    """EWMA, no seasonal, no quantile bands, no band-derived confidence."""
+    out = project_eta(conn, agent_id, provider_id, scope="provider", now=now)
+    out["seasonal_weight"] = 0.0
+    out["seasonal_component"] = None
+    out["eta_p10_minutes"] = None
+    out["eta_p50_minutes"] = None
+    out["eta_p90_minutes"] = None
+    out["coefficient_of_variation"] = None
+    out["confidence_reason"] = "EWMA only — no band-derived confidence"
+    return out

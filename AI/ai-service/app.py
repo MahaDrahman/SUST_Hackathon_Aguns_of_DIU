@@ -50,13 +50,8 @@ def health():
     )
 
 
-@app.get("/forecast/{agent_id}",
-         response_model=MultiForecastResponse,
-         tags=["forecast"])
-def forecast_placeholder(query: ForecastQuery = Depends()):
-    return JSONResponse({"error": "not implemented", "code": "NOT_IMPLEMENTED"},
-                         status_code=501)
-# ↑ replaced in chunk 05
+from routers import forecast as forecast_router
+app.include_router(forecast_router.router)
 
 
 @app.post("/forecast/batch",

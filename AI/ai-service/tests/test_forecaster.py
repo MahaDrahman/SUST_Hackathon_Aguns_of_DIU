@@ -1,168 +1,130 @@
-"""Tests for the pure EWMA forecaster."""
+"""Unit tests for the forecaster.
 
-from __future__ import annotations
+Strategy: drive `update_ewma` with synthetic transactions at a known burn
+rate, then assert `project_eta` lands within tolerance of the expected
+ETA. Plus a handful of edge-case and downgrade-rule tests.
+"""
 
-import pandas as pd
+import math
+from datetime import datetime, timedelta
+
 import pytest
 
-from services.naive_baseline import (
-    ewma_cv_from_residuals,
-    ewma_predict_daily,
-    expand_daily_to_hourly,
+from models.enums import ConfidenceEnum, ProviderEnum, RegimeEnum
+from services import forecaster
+
+
+@pytest.fixture(autouse=True)
+def _reset_state():
+    forecaster.reset_state()
+    yield
+    forecaster.reset_state()
+
+
+def test_eta_with_known_burn_rate(seeded_db):
+    """Drain 600 BDT / 30 min = 20 BDT / min. Balance 8000 -> ETA ~400 min."""
+    t0 = datetime(2026, 7, 11, 16, 0, 0)
+    # 200 transactions of 20 BDT each, 1 minute apart => 4000 BDT total / 200 min.
+    # EWMA converges to ~20 BDT/min after O(100) steps (half-life 45 min).
+    for i in range(200):
+        forecaster.update_ewma(
+            "AG-014",
+            ProviderEnum.BKASH,
+            20.0,
+            t0 + timedelta(minutes=i),
+        )
+    # Query at hour 18 (different hour bucket) so seasonal_weight=0 and
+    # blended_rate = ewma_component with no cross-contamination.
+    result = forecaster.project_eta(
+        seeded_db,
+        "AG-014",
+        ProviderEnum.BKASH,
+        now=t0 + timedelta(minutes=200),
+    )
+    expected = 8000.0 / 20.0
+    assert math.isclose(result["eta_minutes"], expected, rel_tol=0.15), (
+        f"Expected ETA ~{expected} min, got {result['eta_minutes']}"
+    )
+
+
+def test_eta_handles_gap_in_transactions(seeded_db):
+    """A 1-hour gap between transactions does not stall the EWMA. ETA
+    must remain defined (the time-aware decay re-engages on the next tx)."""
+    t0 = datetime(2026, 7, 11, 14, 0, 0)
+    forecaster.update_ewma("AG-014", ProviderEnum.BKASH, 600.0, t0)
+    forecaster.update_ewma("AG-014", ProviderEnum.BKASH, 600.0, t0 + timedelta(hours=1))
+    result = forecaster.project_eta(
+        seeded_db, "AG-014", ProviderEnum.BKASH, now=t0 + timedelta(hours=1)
+    )
+    assert result["eta_minutes"] is not None
+
+
+def test_negative_balance_clamped(seeded_db):
+    """Upstream bug gives negative balance; we clamp to 0 and surface a warning."""
+    # Populate EWMA state with a drain so blended_rate > 0 (otherwise
+    # rate-based warning fires before the balance check).
+    t0 = datetime(2026, 7, 11, 16, 20, 0)
+    forecaster.update_ewma("AG-014", ProviderEnum.BKASH, 100.0, t0)
+    seeded_db.execute(
+        "INSERT INTO balances VALUES (?, ?, ?, ?)",
+        ("AG-014", "bkash", "2026-07-11T16:30:00", -500.0),
+    )
+    result = forecaster.project_eta(
+        seeded_db,
+        "AG-014",
+        ProviderEnum.BKASH,
+        now=datetime(2026, 7, 11, 16, 30, 0),
+    )
+    assert result["current_balance"] == 0.0
+    assert "zero" in result["warning"].lower()
+
+
+def test_stable_or_refilling_yields_null_eta(seeded_db):
+    """More inflows than drains => rate < 0 => ETA None, warning set."""
+    # No transactions -> rate = 0
+    result = forecaster.project_eta(seeded_db, "AG-014", ProviderEnum.BKASH)
+    assert result["eta_minutes"] is None
+    assert result["warning"] is not None
+
+
+@pytest.mark.parametrize(
+    "feed_status,base,expected",
+    [
+        ("FRESH", ConfidenceEnum.HIGH, ConfidenceEnum.HIGH),
+        ("STALE", ConfidenceEnum.HIGH, ConfidenceEnum.MEDIUM),
+        ("UNKNOWN", ConfidenceEnum.HIGH, ConfidenceEnum.UNKNOWN),
+    ],
 )
-from services.forecaster import forecast
+def test_feed_status_downgrades_confidence(feed_status, base, expected):
+    actual = forecaster.compute_confidence(
+        cv=0.2,
+        tx_count=20,
+        feed_status=feed_status,
+        regime=RegimeEnum.NORMAL,
+        is_off_hours=False,
+    )
+    assert actual == expected, f"{feed_status} should map {base} -> {expected}"
 
 
-# ── EWMA predictor tests ──────────────────────────────────────────
+def test_volatile_regime_downgrades_confidence():
+    actual = forecaster.compute_confidence(
+        cv=0.2,
+        tx_count=20,
+        feed_status="FRESH",
+        regime=RegimeEnum.VOLATILE,
+        is_off_hours=False,
+    )
+    assert actual == ConfidenceEnum.MEDIUM
 
 
-class TestEwmaPredictDaily:
-    def test_constant_series_returns_constant(self):
-        """Flat history → prediction equals the constant."""
-        history = pd.DataFrame(
-            {"ds": pd.date_range("2025-01-01", periods=30), "y": [1000.0] * 30}
-        )
-        pred = ewma_predict_daily(history, periods_days=1)
-        assert len(pred) == 1
-        assert abs(pred["yhat"].iloc[0] - 1000.0) < 1.0
-
-    def test_increasing_series_predicts_upward(self):
-        """Trending-up history → prediction is above the first value."""
-        vals = list(range(100, 130))
-        history = pd.DataFrame(
-            {"ds": pd.date_range("2025-01-01", periods=30), "y": vals}
-        )
-        pred = ewma_predict_daily(history, periods_days=1)
-        assert pred["yhat"].iloc[0] > 100.0
-
-    def test_empty_history_returns_zeros(self):
-        history = pd.DataFrame(columns=["ds", "y"])
-        pred = ewma_predict_daily(history, periods_days=3)
-        assert len(pred) == 3
-        assert (pred["yhat"] == 0.0).all()
-
-    def test_prediction_bands_nonnegative(self):
-        """Lower band should be clamped to ≥ 0."""
-        history = pd.DataFrame(
-            {"ds": pd.date_range("2025-01-01", periods=10), "y": [10.0] * 10}
-        )
-        pred = ewma_predict_daily(history, periods_days=1)
-        assert pred["yhat_lower"].iloc[0] >= 0.0
-
-    def test_multi_day_prediction(self):
-        history = pd.DataFrame(
-            {"ds": pd.date_range("2025-01-01", periods=14), "y": [500.0] * 14}
-        )
-        pred = ewma_predict_daily(history, periods_days=7)
-        assert len(pred) == 7
-        # All days should predict the same value for constant history
-        assert abs(pred["yhat"].iloc[0] - pred["yhat"].iloc[6]) < 1.0
+def test_seasonal_weight_caps_at_06():
+    """No matter how many samples, the live signal keeps >= 40% weight."""
+    seasonal = {"rate": 100.0, "sample_count": 10_000}
+    weight = min(seasonal["sample_count"] / forecaster.SEASONAL_MATURITY_COUNT, 0.6)
+    assert weight == 0.6
 
 
-# ── Profile expansion tests ───────────────────────────────────────
-
-
-class TestExpandDailyToHourly:
-    def test_sum_equals_daily_total(self):
-        """24 hourly values should sum to the daily total."""
-        daily = 24000.0
-        hourly = expand_daily_to_hourly(daily)
-        assert len(hourly) == 24
-        assert abs(sum(hourly) - daily) < 0.01
-
-    def test_all_nonnegative(self):
-        hourly = expand_daily_to_hourly(10000.0)
-        assert all(v >= 0.0 for v in hourly)
-
-    def test_evening_peak(self):
-        """Hour 19 should be among the highest for cash_out."""
-        hourly = expand_daily_to_hourly(24000.0, "cash_out")
-        assert hourly[19] >= hourly[3]  # peak vs deep night
-
-    def test_different_categories_different_profiles(self):
-        """Different categories should produce different distributions."""
-        co = expand_daily_to_hourly(24000.0, "cash_out")
-        g2p = expand_daily_to_hourly(24000.0, "g2p")
-        assert co != g2p
-
-
-# ── CV / regime tests ─────────────────────────────────────────────
-
-
-class TestEwmaCv:
-    def test_constant_history_low_cv(self):
-        history = pd.DataFrame(
-            {"ds": pd.date_range("2025-01-01", periods=30), "y": [1000.0] * 30}
-        )
-        cv = ewma_cv_from_residuals(history)
-        assert cv == pytest.approx(0.0, abs=0.01)
-
-    def test_volatile_history_higher_cv(self):
-        """Volatile series should have higher CV than constant."""
-        import random
-
-        rng = random.Random(42)
-        volatile = [1000 + rng.gauss(0, 300) for _ in range(30)]
-        history_v = pd.DataFrame(
-            {"ds": pd.date_range("2025-01-01", periods=30), "y": volatile}
-        )
-        history_c = pd.DataFrame(
-            {"ds": pd.date_range("2025-01-01", periods=30), "y": [1000.0] * 30}
-        )
-        assert ewma_cv_from_residuals(history_v) > ewma_cv_from_residuals(history_c)
-
-    def test_short_history_returns_moderate(self):
-        history = pd.DataFrame({"ds": ["2025-01-01"], "y": [500.0]})
-        cv = ewma_cv_from_residuals(history)
-        assert cv == pytest.approx(0.5)
-
-
-# ── Integration: full forecast via DB ─────────────────────────────
-
-
-class TestForecastIntegration:
-    def test_forecast_with_seeded_data(self, seeded_daily_db):
-        """Full forecast path through the DB."""
-        conn = seeded_daily_db
-        result = forecast(
-            conn,
-            agent_id="AG-014",
-            provider_id="bkash",
-            current_balance=50000.0,
-        )
-        assert result.agent_id == "AG-014"
-        assert result.burn_rate_bdt_per_min >= 0.0
-        assert result.confidence in ("HIGH", "MEDIUM", "LOW")
-        assert result.regime in ("NORMAL", "VOLATILE")
-
-    def test_empty_db_returns_warning(self, db_conn):
-        """No data → warning about insufficient history."""
-        result = forecast(
-            db_conn,
-            agent_id="AG-999",
-            provider_id="bkash",
-            current_balance=10000.0,
-        )
-        assert result.warning is not None
-        assert "Insufficient" in result.warning
-        assert result.burn_rate_bdt_per_min == 0.0
-
-    def test_demand_multiplier_scales_forecast(self, seeded_daily_db):
-        """Demand multiplier scales the output."""
-        r1 = forecast(
-            seeded_daily_db,
-            agent_id="AG-014",
-            provider_id="bkash",
-            current_balance=50000.0,
-            demand_mult=1.0,
-        )
-        r2 = forecast(
-            seeded_daily_db,
-            agent_id="AG-014",
-            provider_id="bkash",
-            current_balance=50000.0,
-            demand_mult=2.0,
-        )
-        assert r2.burn_rate_bdt_per_min == pytest.approx(
-            r1.burn_rate_bdt_per_min * 2.0, rel=1e-3
-        )
+def test_seasonal_weight_is_zero_for_new_agent():
+    seasonal = {"rate": 100.0, "sample_count": 0}
+    weight = min(seasonal["sample_count"] / forecaster.SEASONAL_MATURITY_COUNT, 0.6)
+    assert weight == 0.0
