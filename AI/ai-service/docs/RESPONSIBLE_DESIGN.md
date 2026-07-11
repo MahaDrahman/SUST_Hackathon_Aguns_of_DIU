@@ -28,14 +28,30 @@ deployment policy — and where the documented limitations live.
   whose members are `unusual | requires_review | verify | monitor |
   investigate`. None of these words appear. "block" and "freeze" are
   forbidden values.
+- Schema (workflow verbs): the response-map layer also uses
+  `FollowupActionEnum` (`no_action | monitor_only | verify_with_agent |
+  request_field_officer | request_topup | hold_for_audit |
+  escalate_provider_ops | escalate_area_manager | escalate_fraud_team`).
+  These describe *workflow steps a human reviewer can take next*, not
+  enforcement actions taken by the service. The service never executes
+  any of these — it only suggests them. The exception is
+  `escalate_fraud_team`, whose identifier name contains "fraud" but
+  whose action description is "route the case to the fraud-review
+  team" — a routing action, not a determination. Tests in
+  `tests/test_response_map.py` audit every English/Bangla string for
+  the forbidden-word set, including this identifier name.
 - Code: pre-commit hook greps the codebase for the literal tokens
   `fraud|guilty|attack|block|freeze` and refuses to commit on hit.
-- Templates: `templates/en_messages.json` and `templates/bn_messages.json`
-  are also covered by the same hook. Each of the 17 messages has been
+- Templates: `templates/en_messages.json`, `templates/bn_messages.json`,
+  `templates/response_map.json`, and `templates/followups.json` are all
+  covered by the same hook. Each of the ~85 messages (17 legacy + ~60
+  response-map cells + 9 follow-up cards × 2 languages) has been
   audited.
 - Tests: a static check in `tests/test_anomaly_abc.py` re-asserts the
-  source-code invariant for `services/anomaly.py`. If a new detector
-  sneaks in a forbidden word, CI fails.
+  source-code invariant for `services/anomaly.py`. The companion check
+  in `tests/test_response_map.py` re-asserts the same for the JSON
+  templates. If a new detector or template sneaks in a forbidden word,
+  CI fails.
 
 ### `advisory_only: True` is structural
 
@@ -105,6 +121,102 @@ evidence payload makes the provider-side framing obvious so the case
 can be routed appropriately on the Node.js side. See §6.2
 `routing_provider_ops` template.
 
+### Circular activity detector (Detector 4)
+
+Detects clusters of bidirectional transfers `(A→B, B→A)` over a short
+window. **Documented false-positive modes:**
+
+- A customer repaying a friend or family member in multiple
+  round-trips over a few hours (e.g., splitting a restaurant bill) can
+  look structurally identical to a money-laundering rotation. The
+  detector therefore requires a *minimum edge count* (≥3 round-trips in
+  30 min) before firing — incidental two-leg swaps stay quiet.
+- Crypto-style wash trades don't appear in the simulation data and
+  are not in scope for this detector. If the brief is extended to
+  those, a separate detector with custody-graph modeling is needed.
+
+The detector uses `recommendation: requires_review` (not `monitor`) so
+the case lands with a human; the case detail explains the round-trip
+edge list so the reviewer can judge.
+
+### Odd-hour activity detector (Detector 6a)
+
+Uses the agent's own historical hour-of-day distribution when ≥7
+distinct active hours are present in the last 14 days; otherwise falls
+back to global "business hours" (08:00–22:00 local). **Documented
+false-positive modes:**
+
+- New agents with thin history will see the global fallback, which
+  may flag legitimate late-night auto-bill-pay or off-shift customers.
+  This is a known trade-off in exchange for early signal during the
+  onboarding ramp.
+- The detector ignores seconds and minutes; only hour-of-day counts.
+  A 22:55 transaction counts as hour 22 (still inside business hours),
+  while a 22:05 transaction counts the same. If we later need finer
+  resolution, we'd add a 30-minute-band model.
+
+### Implausible travel detector (Detector 6b)
+
+Uses a flat 8-zone Bangladesh distance matrix (`data_access/zones.py`)
+and a 120 km/h speed threshold. **Documented false-positive modes:**
+
+- The zone grid is coarse: agents moving within `DHK-N` cannot be
+  distinguished at all. A fine-grained grid (lat/lon geohash) would
+  reduce false negatives, but increases complexity and dataset size;
+  we ship the coarse grid deliberately.
+- A real-life travel-legitimate customer who catches a domestic flight
+  (e.g., DHK→CTG, ~45 min by air = ~352 km/h) will flag as
+  implausible. Detector would benefit from a separate `transport_mode`
+  signal, but that's an out-of-scope data-flow change.
+
+### Fan-in detector (Detector 8)
+
+Counts distinct senders per receiver within 1 hour AND ≥50k BDT total
+volume. **Documented false-positive modes:**
+
+- A successful agent running a legitimate salary-disbursement day
+  (multiple staff depositing collections) can hit both thresholds
+  briefly. The case-queue review is expected to clear the case.
+- If multiple providers share a customer_id but only one provider
+  sees the fan-in pattern (and the others are quiet), the detector
+  still fires on the noisier provider. This is correct behavior — the
+  receiver side is what matters — but the case detail displays the
+  per-provider breakdown so the reviewer can identify the dominant
+  flow.
+
+### Ratio drift detector (Detector 9)
+
+Compares the agent's recent cash-out:cash-in ratio against a
+14-day rolling baseline, requiring the shift to persist for ≥2
+consecutive days. **Documented false-positive modes:**
+
+- A merchant doing seasonal inventory buyback (cash-out heavy during
+  Eid-week restocking) trips the rule even though it's expected.
+  The reviewer needs to know the agent's business cycle; the case
+  detail surfaces `baseline_ratio`, `recent_ratio`, and
+  `consecutive_days`.
+- An agent who temporarily shuts down (no cash-in, some cash-out for
+  fixed costs) inflates the ratio with zero cash-in. The detector
+  handles this by using a 1.0 floor on the denominator; if more
+  robustness is needed, an epsilon-smoothed Laplace approximation
+  would help.
+
+### Cross-provider timing detector (Detector 10)
+
+Flags when a customer_id is observed at the same `zone_id` across
+≥2 providers within 30 minutes, AND each leg is a cash-out. **Documented
+false-positive modes:**
+
+- This detector is entirely a *simulation* feature: real production
+  would not have a shared customer_id across providers. The README
+  flags this as a stretch / proof-of-concept. In synthetic data the
+  detector works; in real data, the customer_id field would not exist
+  and the detector stays quiet by construction (graceful
+  degradation).
+- Two providers sharing a busy zone (e.g., two bKash + Nagad branches
+  inside the same Dhaka mall) will see legitimate walk-in customer
+  overlap. The 30-minute threshold is tuned to keep these walks quiet.
+
 ### Honest ablation result
 
 The ablation study (§7.5) compares the full model (EWMA + seasonal
@@ -134,10 +246,12 @@ comparison is published, not assumed.
 
 | Invariant | File | Mechanism |
 |---|---|---|
-| No forbidden language | `services/anomaly.py`, `templates/*.json` | pre-commit hook + static test |
+| No forbidden language | `services/anomaly.py`, `templates/*.json` | pre-commit hook + static tests |
 | `advisory_only: True` | `models/schemas.py` | Pydantic `Literal[True]` |
 | Recommendation enum | `models/enums.py` | `RecommendationEnum` |
-| Provider isolation | `data_access/repository.py` | every fn takes `provider_id` |
+| Followup action enum | `models/enums.py` | `FollowupActionEnum` (9 workflow verbs) |
+| Response map lookup | `services/response_map.py` | type×severity×recommendation → bilingual narrative + followup |
+| Provider isolation | `data_access/repository.py` | every fn takes `provider_id` (cross-provider detector exempted, see test) |
 | Read-only DB | `data_access/connection.py` + DB user | DB-level + code-level |
 | Calibration honest | `metrics/eval.py` | `/metrics/calibration` published |
 | Ablation honest | `metrics/eval.py` | `/metrics/ablation` published |

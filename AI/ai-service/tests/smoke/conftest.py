@@ -5,11 +5,11 @@ app opens its own connection per request, and two ``:memory:``
 connections are different databases. A shared file means both the
 test's seed fixtures and the app's request handlers see the same data.
 """
+
 from __future__ import annotations
 
 import os
 import sqlite3
-import tempfile
 
 import pytest
 
@@ -23,7 +23,8 @@ def db_path(tmp_path):
     CREATE TABLE transactions (
         tx_id TEXT PRIMARY KEY, agent_id TEXT, provider_id TEXT,
         ts TEXT, type TEXT, amount REAL, account_hash TEXT,
-        status TEXT DEFAULT 'success'
+        status TEXT DEFAULT 'success',
+        sender_id TEXT, receiver_id TEXT, zone_id TEXT, customer_id TEXT
     );
     CREATE TABLE balances (
         agent_id TEXT, provider_id TEXT, ts TEXT,
@@ -58,6 +59,7 @@ def db_conn(db_path):
 def app_client(db_path):
     from fastapi.testclient import TestClient
     from app import app
+
     # Other test modules (e.g. test_forecast_router.py) override the
     # `get_connection` dependency to point at a shared in-memory DB.
     # For the smoke tests we want the FastAPI app to read from the

@@ -50,8 +50,11 @@ flowchart LR
   authoritative tables. The DB user has `SELECT` permission only.
 - **AI service never decides workflow.** It returns anomalies with
   `recommendation`; the Node.js backend interprets the recommendation
-  and drives the case workflow.
-- **AI service is the single source of analytics truth.** Five detectors
+  and drives the case workflow. Where appropriate, anomalies also
+  carry a `FollowupActionEnum` *suggestion* (e.g. `escalate_area_manager`)
+  via the response-map layer. The suggestion is advisory; the service
+  never executes the action.
+- **AI service is the single source of analytics truth.** Ten detectors
   + ensemble combiner + adaptive thresholds all live in one service.
 - **Node.js is the source of state truth.** Cases, audit log, alerts
   table — all written by Node.js, read-only from the AI service side.
@@ -103,10 +106,60 @@ written by Node.js, not by the AI service.
 |---|---|
 | Entry | `app.py` |
 | Routers | `routers/{forecast,anomalies,data_quality,narrate}.py` |
-| Services | `services/{forecaster,anomaly,data_quality,narrate,adaptive_thresholds,logging_config,middleware}.py` |
+| Services | `services/{forecaster,anomaly,data_quality,narrate,response_map,adaptive_thresholds,logging_config,middleware}.py` |
 | Schemas | `models/{schemas,enums}.py` |
-| Templates | `templates/{en,bn}_messages.json` |
-| Data access | `data_access/{connection,repository}.py` |
+| Templates | `templates/{en,bn}_messages.json`, `templates/{response_map,followups}.json` |
+| Data access | `data_access/{connection,repository,zones}.py` |
 | Calendars | `calendars/bd_holidays.py` |
 | Metrics | `metrics/{eval.py,routers/metrics.py,results/*.json}` |
 | Tests | `tests/test_*.py` |
+
+## Detectors (10 total)
+
+| # | Type | Detection rule | DB columns needed |
+|---|---|---|---|
+| 1 | `VELOCITY_SPIKE` | Trailing 10-min tx count > adaptive threshold × z | base |
+| 2 | `REPEATED_AMOUNT` | ≥5 same-amount txs to the same counterparty in 60 min | base |
+| 3 | `STRUCTURING_PATTERN` | ≥3 sub-threshold txs from one account in 30 min | base |
+| 4 | `CIRCULAR_ACTIVITY` | ≥3 round-trips between A↔B in 30 min | `sender_id`, `receiver_id` |
+| 5 | `BALANCE_CONFLICT` | Reconciled balance disagrees with transaction-derived balance | base |
+| 6a | `ODD_HOUR_ACTIVITY` | Recent activity in 0-occurrence hour-of-day | base (history) |
+| 6b | `IMPLAUSIBLE_TRAVEL` | Speed > 120 km/h between two `zone_id`s | `zone_id` |
+| 7 | `HIGH_FAILURE_RATE` | Failures > 30 % over a recent window | base |
+| 8 | `FAN_IN_PATTERN` | ≥10 distinct senders + ≥50k BDT within 1 hr | `sender_id` |
+| 9 | `RATIO_DRIFT` | Cash-out:cash-in ratio shifts ≥2× vs 14-day baseline for ≥2 days | base |
+| 10 | `CROSS_PROVIDER_TIMING` | `customer_id` cash-out across ≥2 providers within 30 min, same `zone_id` | `customer_id`, `zone_id` |
+
+See `docs/RESPONSIBLE_DESIGN.md` for per-detector false-positive
+documentation and `tests/test_anomaly_*.py` for the seeded-fixture
+tests.
+
+## Response map
+
+Every anomaly in the `/anomalies/*` response carries an `advisory` block:
+
+```json
+{
+  "anomalies": [{
+    "type": "VELOCITY_SPIKE",
+    "severity": "HIGH",
+    "recommendation": "requires_review",
+    ...
+    "advisory": {
+      "narrative": {"en": "...", "bn": "..."},
+      "followup": {
+        "action": "escalate_area_manager",
+        "label": {"en": "...", "bn": "..."},
+        "instructions": {"en": "...", "bn": "..."},
+        "estimated_response_minutes": 60
+      }
+    }
+  }]
+}
+```
+
+The lookup is `services/response_map.py`, which reads
+`templates/response_map.json` (type×severity×recommendation cells) and
+`templates/followups.json` (action → bilingual label/instructions +
+ETA). Both JSON files are covered by the same forbidden-words
+pre-commit hook as the legacy `en_messages.json` / `bn_messages.json`.

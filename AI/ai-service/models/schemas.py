@@ -48,6 +48,7 @@ from .enums import (  # noqa: E402 — split import groups for clarity
     AnomalyTypeEnum,
     ConfidenceEnum,
     FeedStatusEnum,
+    FollowupActionEnum,
     ProviderEnum,
     RecommendationEnum,
     RegimeEnum,
@@ -179,11 +180,53 @@ class Anomaly(BaseModel):
     advisory_only: Literal[True] = True  # ← structurally cannot be False
     composite_signal: Optional[CompositeSignal] = None
     detected_at: AwareDatetime
+    # Augmentation: optional bilingual narrative + workflow action that
+    # tells the operator what to do next. Added by the anomaly router
+    # after the ensemble combines; older clients that ignore unknown
+    # fields continue to work.
+    advisory: Optional["AnomalyAdvisory"] = None
 
 
 class AnomalyListResponse(BaseModel):
     agent_id: str
     anomalies: List[Anomaly]
+
+
+class BilingualText(BaseModel):
+    """Tiny bilingual text container used by the advisory block.
+
+    Kept as its own model so it can be reused for narrative and
+    followup fields consistently.
+    """
+
+    en: str = ""
+    bn: str = ""
+
+
+class FollowupAction(BaseModel):
+    """Workflow-action unit attached to each anomaly.
+
+    Distinct from ``recommendation``: the *recommendation* is the soft
+    advisory tone (e.g., "requires_review"); the *followup action* is
+    the concrete workflow verb (e.g., "escalate to area manager").
+    """
+
+    action: FollowupActionEnum
+    label: BilingualText
+    instructions: BilingualText
+    estimated_response_minutes: Optional[int] = None
+
+
+class AnomalyAdvisory(BaseModel):
+    """Augmented bilingual advisory unit attached to each anomaly.
+
+    Populated server-side by ``services/response_map.lookup`` after the
+    ensemble combines. Optional on ``Anomaly`` so older clients that
+    ignore unknown fields continue to work.
+    """
+
+    narrative: BilingualText
+    followup: FollowupAction
 
 
 class AnomalyBatchRequest(BaseModel):

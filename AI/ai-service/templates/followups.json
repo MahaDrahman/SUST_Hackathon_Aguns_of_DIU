@@ -1,0 +1,65 @@
+{
+  "no_action": {
+    "label_en": "No action — log only",
+    "label_bn": "কোনো পদক্ষেপ নেই — শুধু লগ",
+    "instructions_en": "Note the signal in the agent's daily review log. Do not assign or contact.",
+    "instructions_bn": "এজেন্টের দৈনিক পর্যালোচনা লগে নোট করুন। বরাদ্দ বা যোগাযোগের দরকার নেই।",
+    "estimated_response_minutes": 0
+  },
+  "monitor_only": {
+    "label_en": "Monitor only — passive watching",
+    "label_bn": "শুধু পর্যবেক্ষণ",
+    "instructions_en": "Continue normal operations. Re-check this agent within the next 24 hours.",
+    "instructions_bn": "স্বাভাবিক কাজ চালিয়ে যান। ২৪ ঘন্টার মধ্যে এই এজেন্টকে আবার পরীক্ষা করুন।",
+    "estimated_response_minutes": 1440
+  },
+  "verify_with_agent": {
+    "label_en": "Verify with agent",
+    "label_bn": "এজেন্টের সাথে যাচাই করুন",
+    "instructions_en": "Phone or message the agent within the response window to confirm the activity is legitimate.",
+    "instructions_bn": "কার্যক্রম বৈধ কিনা তা নিশ্চিত করতে প্রতিক্রিয়া সময়ের মধ্যে এজেন্টকে ফোন বা মেসেজ করুন।",
+    "estimated_response_minutes": 60
+  },
+  "request_field_officer": {
+    "label_en": "Request field officer visit",
+    "label_bn": "ক্ষেত্র কর্মকর্তার পরিদর্শন",
+    "instructions_en": "Schedule a field officer to visit the agent outlet within the response window.",
+    "instructions_bn": "প্রতিক্রিয়া সময়ের মধ্যে এজেন্টের আউটলেট পরিদর্শনের জন্য ক্ষেত্র কর্মকর্তাকে নির্ধারণ করুন।",
+    "estimated_response_minutes": 240
+  },
+  "request_topup": {
+    "label_en": "Request top-up",
+    "label_bn": "টপ-আপের অনুরোধ",
+    "instructions_en": "Trigger a balance top-up through the standard channel.",
+    "instructions_bn": "প্রমিত চ্যানেলের মাধ্যমে ব্যালেন্স টপ-আপ চালু করুন।",
+    "estimated_response_minutes": 60
+  },
+  "hold_for_audit": {
+    "label_en": "Hold for daily audit",
+    "label_bn": "দৈনিক অডিটের জন্য ধরে রাখুন",
+    "instructions_en": "Tag this case for inclusion in the next daily audit batch. Do not contact the agent yet.",
+    "instructions_bn": "পরবর্তী দৈনিক অডিট ব্যাচে অন্তর্ভুক্তির জন্য এই কেসটি ট্যাগ করুন। এখনই এজেন্টের সাথে যোগাযোগ করবেন না।",
+    "estimated_response_minutes": 1440
+  },
+  "escalate_provider_ops": {
+    "label_en": "Escalate to provider operations",
+    "label_bn": "প্রোভাইডার অপারেশনে প্রেরণ",
+    "instructions_en": "Hand off to the provider operations team — likely a system-side issue rather than agent activity.",
+    "instructions_bn": "প্রোভাইডার অপারেশন টিমে হস্তান্তর — সম্ভবত সিস্টেম-পার্শ্বীয় সমস্যা।",
+    "estimated_response_minutes": 120
+  },
+  "escalate_area_manager": {
+    "label_en": "Escalate to area manager",
+    "label_bn": "এরিয়া ম্যানেজারের কাছে প্রেরণ",
+    "instructions_en": "Assign to the area manager for review within the response window.",
+    "instructions_bn": "প্রতিক্রিয়া সময়ের মধ্যে পর্যালোচনার জন্য এরিয়া ম্যানেজারকে বরাদ্দ করুন।",
+    "estimated_response_minutes": 60
+  },
+  "escalate_fraud_team": {
+    "label_en": "Escalate to review team",
+    "label_bn": "পর্যালোচনা দলে প্রেরণ",
+    "instructions_en": "Hand off to the central review team for triage and follow-up.",
+    "instructions_bn": "ট্রায়াজ এবং ফলো-আপের জন্য কেন্দ্রীয় পর্যালোচনা দলে হস্তান্তর।",
+    "estimated_response_minutes": 120
+  }
+}

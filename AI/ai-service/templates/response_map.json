@@ -1,0 +1,112 @@
+{
+  "VELOCITY_SPIKE:HIGH:requires_review": {
+    "narrative_en": "Burst of $count cash-out transactions in $window minutes — about $volume BDT, roughly $z_score times the usual rate.",
+    "narrative_bn": "$window মিনিটে $countটি ক্যাশ-আউট লেনদেনের ঝড় — প্রায় $volume টাকা, স্বাভাবিকের $z_score গুণ।"
+  },
+  "VELOCITY_SPIKE:MEDIUM:verify": {
+    "narrative_en": "Cash-out pace is elevated — $count transactions in $window minutes ($z_score times usual).",
+    "narrative_bn": "ক্যাশ-আউটের গতি বেড়েছে — $window মিনিটে $countটি লেনদেন (স্বাভাবিকের $z_score গুণ)।"
+  },
+  "VELOCITY_SPIKE:MEDIUM:monitor": {
+    "narrative_en": "Cash-out pace is slightly above usual — $count in $window minutes.",
+    "narrative_bn": "ক্যাশ-আউটের গতি স্বাভাবিকের চেয়ে সামান্য বেশি — $window মিনিটে $countটি।"
+  },
+
+  "REPEATED_AMOUNT:HIGH:requires_review": {
+    "narrative_en": "$count transactions of roughly $amount BDT from $accounts accounts within $window minutes.",
+    "narrative_bn": "$window মিনিটে $accountsটি অ্যাকাউন্ট থেকে প্রায় $amount টাকার $countটি লেনদেন।"
+  },
+  "REPEATED_AMOUNT:MEDIUM:requires_review": {
+    "narrative_en": "$count similar-value transactions of ~$amount BDT in $window minutes across $accounts accounts.",
+    "narrative_bn": "$window মিনিটে $accountsটি অ্যাকাউন্টে প্রায় $amount টাকার $countটি অনুরূপ লেনদেন।"
+  },
+  "REPEATED_AMOUNT:MEDIUM:monitor": {
+    "narrative_en": "A handful of similar-size transfers near $amount BDT — worth a second look.",
+    "narrative_bn": "$amount টাকার কাছাকাছি কয়েকটি অনুরূপ স্থানান্তর — আরেকবার দেখা দরকার।"
+  },
+
+  "STRUCTURING_PATTERN:MEDIUM:unusual": {
+    "narrative_en": "$count small transfers totaling $total BDT from one account in $window minutes — sub-threshold pattern.",
+    "narrative_bn": "একই অ্যাকাউন্ট থেকে $window মিনিটে $total টাকার $countটি ছোট স্থানান্তর — সীমার নিচের ধরন।"
+  },
+  "STRUCTURING_PATTERN:HIGH:requires_review": {
+    "narrative_en": "Heavy split pattern: $count transfers totaling $total BDT from one account in $window minutes.",
+    "narrative_bn": "ভারী বিভাজন: একই অ্যাকাউন্ট থেকে $window মিনিটে $total টাকার $countটি স্থানান্তর।"
+  },
+  "STRUCTURING_PATTERN:MEDIUM:monitor": {
+    "narrative_en": "Several sub-threshold transfers from one account — note for daily review.",
+    "narrative_bn": "একই অ্যাকাউন্ট থেকে বেশ কিছু সীমার নিচের স্থানান্তর — দৈনিক পর্যালোচনায় নোট করুন।"
+  },
+
+  "BALANCE_CONFLICT:MEDIUM:requires_review": {
+    "narrative_en": "Reported and expected balances differ by $diff_pct over the last $window_hours hours.",
+    "narrative_bn": "গত $window_hours ঘন্টায় রিপোর্ট করা এবং প্রত্যাশিত ব্যালেন্স $diff_pct আলাদা।"
+  },
+  "BALANCE_CONFLICT:HIGH:requires_review": {
+    "narrative_en": "Large balance mismatch: reported and expected differ by $diff_pct in $window_hours hours.",
+    "narrative_bn": "বড় ব্যালেন্স অমিল: $window_hours ঘন্টায় রিপোর্ট করা এবং প্রত্যাশিত $diff_pct আলাদা।"
+  },
+
+  "ABNORMAL_FAILURE_RATE:MEDIUM:requires_review": {
+    "narrative_en": "Failure rate is $ratio times the baseline for this hour — sample of $sample_count transactions.",
+    "narrative_bn": "এই সময়ে ব্যর্থতার হার বেসলাইনের $ratio গুণ — $sample_countটি লেনদেনের নমুনা।"
+  },
+  "ABNORMAL_FAILURE_RATE:HIGH:requires_review": {
+    "narrative_en": "Failure rate is sharply elevated — $ratio times the baseline. $sample_count transactions in $window minutes.",
+    "narrative_bn": "ব্যর্থতার হার তীব্রভাবে বেড়েছে — বেসলাইনের $ratio গুণ। $window মিনিটে $sample_countটি লেনদেন।"
+  },
+
+  "CIRCULAR_ACTIVITY:MEDIUM:requires_review": {
+    "narrative_en": "Circular transfers detected: $count_a transfers from A to B and $count_b back in $window minutes (about $total BDT).",
+    "narrative_bn": "বৃত্তাকার স্থানান্তর: $window মিনিটে A থেকে B-তে $count_a এবং ফেরত $count_bটি (প্রায় $total টাকা)।"
+  },
+  "CIRCULAR_ACTIVITY:HIGH:requires_review": {
+    "narrative_en": "Circular activity with significant volume: $count_a + $count_b transfers (~ $total BDT) in $window minutes.",
+    "narrative_bn": "উল্লেখযোগ্য পরিমাণে বৃত্তাকার কার্যক্রম: $window মিনিটে $count_a + $count_b স্থানান্তর (প্রায় $total টাকা)।"
+  },
+
+  "ODD_HOUR_ACTIVITY:MEDIUM:monitor": {
+    "narrative_en": "$count transactions outside this agent's normal hours in the last $window minutes.",
+    "narrative_bn": "গত $window মিনিটে এই এজেন্টের স্বাভাবিক সময়ের বাইরে $countটি লেনদেন।"
+  },
+  "ODD_HOUR_ACTIVITY:HIGH:monitor": {
+    "narrative_en": "Unusual after-hours burst — $count transactions outside normal hours in $window minutes.",
+    "narrative_bn": "অস্বাভাবিক রাতের ঝড় — $window মিনিটে স্বাভাবিক সময়ের বাইরে $countটি লেনদেন।"
+  },
+
+  "IMPLAUSIBLE_TRAVEL:MEDIUM:requires_review": {
+    "narrative_en": "Account moved from $from_zone to $to_zone ($distance km) in $delta minutes — inferred speed $speed km/h.",
+    "narrative_bn": "অ্যাকাউন্ট $delta মিনিটে $from_zone থেকে $to_zone-এ ($distance কিমি) — অনুমিত গতি $speed কিমি/ঘন্টা।"
+  },
+  "IMPLAUSIBLE_TRAVEL:HIGH:requires_review": {
+    "narrative_en": "Implausible travel: $from_zone → $to_zone in $delta minutes — $speed km/h.",
+    "narrative_bn": "অসম্ভব ভ্রমণ: $delta মিনিটে $from_zone → $to_zone — $speed কিমি/ঘন্টা।"
+  },
+
+  "FAN_IN_PATTERN:MEDIUM:requires_review": {
+    "narrative_en": "$senders distinct senders deposited $volume BDT to this agent in $window minutes.",
+    "narrative_bn": "$window মিনিটে $sendersটি ভিন্ন প্রেরক এই এজেন্টের কাছে $volume টাকা জমা দিয়েছে।"
+  },
+  "FAN_IN_PATTERN:HIGH:requires_review": {
+    "narrative_en": "Heavy fan-in: $senders distinct senders depositing $volume BDT in $window minutes.",
+    "narrative_bn": "ভারী ফ্যান-ইন: $window মিনিটে $sendersটি ভিন্ন প্রেরক $volume টাকা জমা দিচ্ছে।"
+  },
+
+  "RATIO_DRIFT:MEDIUM:monitor": {
+    "narrative_en": "Cash-out is $shift times the cash-in baseline for $days consecutive days (baseline mean $baseline, latest $current).",
+    "narrative_bn": "$days দিন ধরে ক্যাশ-আউট ক্যাশ-ইন বেসলাইনের $shift গুণ (গড় $baseline, সর্বশেষ $current)।"
+  },
+  "RATIO_DRIFT:HIGH:monitor": {
+    "narrative_en": "Sharp ratio shift: $shift times the cash-in baseline for $days days (baseline mean $baseline, latest $current).",
+    "narrative_bn": "তীব্র অনুপাত পরিবর্তন: $days দিন ধরে ক্যাশ-ইন বেসলাইনের $shift গুণ (গড় $baseline, সর্বশেষ $current)।"
+  },
+
+  "CROSS_PROVIDER_TIMING:MEDIUM:investigate": {
+    "narrative_en": "Customer $customer appeared on $providers $cooccurrences times within $window minutes at zone $zone.",
+    "narrative_bn": "গ্রাহক $customer $window মিনিটের মধ্যে $providers-এ $zone এলাকায় $cooccurrences বার দেখা গেছে।"
+  },
+  "CROSS_PROVIDER_TIMING:HIGH:investigate": {
+    "narrative_en": "Strong cross-provider pattern: customer $customer appeared on $providers $cooccurrences times in $window minutes at zone $zone.",
+    "narrative_bn": "শক্তিশালী ক্রস-প্রোভাইডার ধরন: গ্রাহক $customer $window মিনিটে $providers-এ $zone এলাকায় $cooccurrences বার।"
+  }
+}

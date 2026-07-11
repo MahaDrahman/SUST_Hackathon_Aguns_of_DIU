@@ -36,7 +36,7 @@ def test_recent_transactions_is_provider_scoped(seeded_db):
 
     now = datetime(2026, 7, 11, 16, 0, 0)
     seeded_db.executemany(
-        "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
             (
                 "T1",
@@ -108,8 +108,16 @@ def test_repository_functions_all_take_provider_id():
     for name, obj in inspect.getmembers(r, inspect.isfunction):
         if name.startswith("_"):
             continue
-        if name == "all_providers_feed_freshness":
-            continue  # documented exception
+        # Cross-provider queries that legitimately bypass provider
+        # isolation. Both are called only from specific endpoints
+        # (`/data-quality/feed-freshness` and detector 10
+        # cross-provider timing) that aggregate across providers
+        # by design.
+        if name in (
+            "all_providers_feed_freshness",
+            "cross_provider_customer_cooccurrences",
+        ):
+            continue
         sig = inspect.signature(obj)
         assert "provider_id" in sig.parameters, (
             f"data_access.repository.{name} is missing provider_id parameter "

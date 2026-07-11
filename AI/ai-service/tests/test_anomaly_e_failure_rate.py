@@ -9,7 +9,7 @@ from services import anomaly
 
 def _insert_tx(db, tx_id, ts, status, amount=100.0):
     db.execute(
-        "INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         (
             tx_id,
             "AG-014",
@@ -24,7 +24,7 @@ def _insert_tx(db, tx_id, ts, status, amount=100.0):
 
 
 def test_failure_rate_fires_on_spike(seeded_db):
-    base = datetime(2026, 7, 4, 16, 0, 0)
+    base = datetime(2026, 7, 7, 16, 0, 0)
     for i in range(95):
         _insert_tx(seeded_db, f"b-ok-{i}", base + timedelta(minutes=i), "success")
     for i in range(5):
@@ -55,7 +55,7 @@ def test_failure_rate_fires_on_spike(seeded_db):
 
 
 def test_failure_rate_quiet_on_normal_failure_ratio(seeded_db):
-    base = datetime(2026, 7, 4, 16, 0, 0)
+    base = datetime(2026, 7, 7, 16, 0, 0)
     for i in range(95):
         _insert_tx(seeded_db, f"n-ok-{i}", base + timedelta(minutes=i), "success")
     for i in range(5):
@@ -74,7 +74,7 @@ def test_failure_rate_quiet_on_normal_failure_ratio(seeded_db):
 
 
 def test_failure_rate_quiet_on_insufficient_sample(seeded_db):
-    base = datetime(2026, 7, 4, 16, 0, 0)
+    base = datetime(2026, 7, 7, 16, 0, 0)
     for i in range(40):
         _insert_tx(seeded_db, f"q-b-{i}", base + timedelta(minutes=i), "success")
     now = datetime(2026, 7, 11, 16, 5, 0)
@@ -90,7 +90,7 @@ def test_failure_rate_quiet_on_insufficient_sample(seeded_db):
 
 
 def test_failure_rate_handles_clean_baseline_floor(seeded_db):
-    base = datetime(2026, 7, 4, 16, 0, 0)
+    base = datetime(2026, 7, 7, 16, 0, 0)
     for i in range(50):
         _insert_tx(seeded_db, f"z-b-{i}", base + timedelta(minutes=i), "success")
     now = datetime(2026, 7, 11, 16, 5, 0)
@@ -116,7 +116,7 @@ def test_failure_rate_handles_clean_baseline_floor(seeded_db):
 def test_failure_rate_output_passes_pydantic_schema(seeded_db):
     from models.schemas import Anomaly
 
-    base = datetime(2026, 7, 4, 16, 0, 0)
+    base = datetime(2026, 7, 7, 16, 0, 0)
     for i in range(95):
         _insert_tx(seeded_db, f"p-b-{i}", base + timedelta(minutes=i), "success")
     for i in range(5):

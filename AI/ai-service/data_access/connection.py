@@ -28,10 +28,23 @@ CREATE TABLE IF NOT EXISTS transactions (
     type           TEXT NOT NULL,
     amount         REAL NOT NULL,
     account_hash   TEXT NOT NULL,
-    status         TEXT NOT NULL DEFAULT 'success'
+    status         TEXT NOT NULL DEFAULT 'success',
+    -- Phase 4 additions: optional columns used by Patterns 4 (circular),
+    -- 6 (location/time), 8 (fan-in), and 10 (cross-provider). Older
+    -- databases will have these added via ALTER TABLE in `create_db()`.
+    sender_id      TEXT,
+    receiver_id    TEXT,
+    zone_id        TEXT,
+    customer_id    TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_tx_agent_provider_ts
     ON transactions(agent_id, provider_id, ts);
+CREATE INDEX IF NOT EXISTS ix_tx_sender_receiver
+    ON transactions(sender_id, receiver_id);
+CREATE INDEX IF NOT EXISTS ix_tx_customer_ts
+    ON transactions(customer_id, ts);
+CREATE INDEX IF NOT EXISTS ix_tx_zone_ts
+    ON transactions(zone_id, ts);
 CREATE TABLE IF NOT EXISTS balances (
     agent_id       TEXT NOT NULL,
     provider_id    TEXT NOT NULL,
@@ -60,10 +73,29 @@ def get_db_path() -> str:
 
 
 def create_db(db_path: str) -> None:
-    """Create a fresh SQLite database with the MFS schema."""
+    """Create a fresh SQLite database with the MFS schema.
+
+    Also performs an additive migration: if `transactions` already
+    exists without the phase-4 columns (``sender_id``, ``receiver_id``,
+    ``zone_id``, ``customer_id``), add them. New detectors simply
+    return empty findings on rows where the column is NULL.
+    """
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(db_path)
     conn.executescript(SCHEMA)
+    # Phase-4 additive migration — safe to run on legacy DBs.
+    for col_ddl in (
+        "ALTER TABLE transactions ADD COLUMN sender_id TEXT",
+        "ALTER TABLE transactions ADD COLUMN receiver_id TEXT",
+        "ALTER TABLE transactions ADD COLUMN zone_id TEXT",
+        "ALTER TABLE transactions ADD COLUMN customer_id TEXT",
+    ):
+        try:
+            conn.execute(col_ddl)
+        except sqlite3.OperationalError:
+            # Column already exists — migration is idempotent.
+            pass
+    conn.commit()
     conn.close()
 
 

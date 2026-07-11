@@ -21,9 +21,16 @@ CREATE TABLE transactions (
     type           TEXT NOT NULL,           -- cash_in | cash_out | send | refill
     amount         REAL NOT NULL,
     account_hash   TEXT NOT NULL,
-    status         TEXT NOT NULL DEFAULT 'success'  -- success | failed | declined
+    status         TEXT NOT NULL DEFAULT 'success',  -- success | failed | declined
+    sender_id      TEXT,                    -- Phase 4 (Pattern 4/8/10)
+    receiver_id    TEXT,                    -- Phase 4 (Pattern 4)
+    zone_id        TEXT,                    -- Phase 4 (Pattern 6)
+    customer_id    TEXT                     -- Phase 4 (Pattern 10)
 );
 CREATE INDEX ix_tx_agent_provider_ts ON transactions(agent_id, provider_id, ts);
+CREATE INDEX ix_tx_sender_receiver ON transactions(sender_id, receiver_id);
+CREATE INDEX ix_tx_customer_ts ON transactions(customer_id, ts);
+CREATE INDEX ix_tx_zone_ts ON transactions(zone_id, ts);
 
 CREATE TABLE balances (
     agent_id        TEXT NOT NULL,
