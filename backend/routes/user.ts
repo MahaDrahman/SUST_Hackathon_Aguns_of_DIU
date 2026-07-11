@@ -2,6 +2,7 @@ import express from 'express';
 const router = express.Router();
 
 import controllers from '../controllers';
+import { authenticate, requireAdmin } from '../middlewares/auth';
 
 router.post('/login', async (req: express.Request, res: express.Response) => {
 	try {
@@ -12,7 +13,7 @@ router.post('/login', async (req: express.Request, res: express.Response) => {
 	}
 });
 
-router.post('/register', async (req: express.Request, res: express.Response) => {
+router.post('/register', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {
 	try {
 		const result = await controllers.register(req);
 		res.status(201).json({ success: true, data: result });

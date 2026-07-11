@@ -31,4 +31,5 @@ const middlewares = {
 	validateRequest,
 };
 
+export { authenticate, requireAdmin } from './auth';
 export default middlewares;

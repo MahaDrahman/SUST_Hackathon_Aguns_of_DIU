@@ -1,0 +1,196 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { api } from '@/lib/api';
+
+export default function AgentDashboard() {
+  const [stakeholders, setStakeholders] = useState<any[]>([]);
+  const [selectedId, setSelectedId] = useState<number>(2);
+  const [drawer, setDrawer] = useState<any>(null);
+  const [balances, setBalances] = useState<any[]>([]);
+  const [transactions, setTransactions] = useState<any[]>([]);
+  const [alerts, setAlerts] = useState<any[]>([]);
+  const [providers, setProviders] = useState<any[]>([]);
+  const [editCash, setEditCash] = useState('');
+  const [editBalance, setEditBalance] = useState<Record<string, string>>({});
+  const [log, setLog] = useState<string[]>([]);
+
+  const addLog = (msg: string) => setLog(prev => [msg, ...prev].slice(0, 20));
+
+  useEffect(() => {
+    api.stakeholders.list().then(d => {
+      setStakeholders(d.filter((s: any) => s.role === 'agent'));
+    });
+    api.providers.list().then(setProviders);
+  }, []);
+
+  const loadData = (id: number) => {
+    api.liquidity.get(id).then(d => {
+      setDrawer({ agent_id: d.agent_id, physical_cash: d.shared_cash });
+      setEditCash(String(d.shared_cash));
+      setBalances(d.balances);
+      const m: Record<string, string> = {};
+      d.balances.forEach((b: any) => { m[b.provider_id] = String(b.e_money_balance); });
+      setEditBalance(m);
+    }).catch(() => {});
+    api.transactions.list({ agent_id: String(id) }).then(setTransactions).catch(() => {});
+    api.alerts.list().then(d => setAlerts(d.filter((a: any) => a.agent_id === id))).catch(() => {});
+  };
+
+  useEffect(() => {
+    if (selectedId) loadData(selectedId);
+  }, [selectedId]);
+
+  const updateDrawer = async () => {
+    const val = parseFloat(editCash);
+    if (isNaN(val)) return;
+    await api.drawer.set(selectedId, val);
+    addLog(`Updated cash drawer to ৳${val}`);
+    loadData(selectedId);
+  };
+
+  const updateBalance = async (providerId: number) => {
+    const val = parseFloat(editBalance[providerId] || '0');
+    if (isNaN(val)) return;
+    await api.balances.set(selectedId, providerId, val);
+    addLog(`Updated provider ${providerId} balance to ৳${val}`);
+    loadData(selectedId);
+  };
+
+  const totalCash = drawer ? drawer.physical_cash : 0;
+  const totalEmoney = balances.reduce((s, b) => s + b.e_money_balance, 0);
+
+  return (
+    <div className="p-6 max-w-6xl mx-auto">
+      <h1 className="text-2xl font-bold mb-2">Agent Dashboard</h1>
+
+      <div className="mb-6">
+        <label className="text-sm font-medium text-zinc-600 mr-2">Select Agent:</label>
+        <select
+          className="border rounded-lg px-3 py-2 text-sm bg-white"
+          value={selectedId}
+          onChange={e => setSelectedId(Number(e.target.value))}
+        >
+          {stakeholders.map((s: any) => (
+            <option key={s.id} value={s.id}>{s.name} ({s.area})</option>
+          ))}
+        </select>
+      </div>
+
+      {/* Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+        <div className="bg-white border rounded-xl p-5 shadow-sm">
+          <div className="text-sm text-zinc-500">Physical Cash</div>
+          <div className="text-2xl font-bold text-green-700">৳{totalCash.toLocaleString()}</div>
+        </div>
+        <div className="bg-white border rounded-xl p-5 shadow-sm">
+          <div className="text-sm text-zinc-500">Total E-Money</div>
+          <div className="text-2xl font-bold text-blue-700">৳{totalEmoney.toLocaleString()}</div>
+        </div>
+        <div className="bg-white border rounded-xl p-5 shadow-sm">
+          <div className="text-sm text-zinc-500">Total Value</div>
+          <div className="text-2xl font-bold text-zinc-900">৳{(totalCash + totalEmoney).toLocaleString()}</div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+        {/* Balances */}
+        <div className="bg-white border rounded-xl p-5 shadow-sm">
+          <h2 className="font-semibold mb-3">Provider Balances</h2>
+          <div className="space-y-3">
+            {providers.map((p: any) => {
+              const bal = balances.find((b: any) => b.provider_id === p.id);
+              return (
+                <div key={p.id} className="flex items-center gap-3">
+                  <span className="w-16 text-sm font-medium">{p.display_name}</span>
+                  <input
+                    type="number"
+                    className="flex-1 border rounded px-2 py-1 text-sm"
+                    value={editBalance[p.id] ?? ''}
+                    onChange={e => setEditBalance(prev => ({ ...prev, [p.id]: e.target.value }))}
+                  />
+                  <button
+                    onClick={() => updateBalance(p.id)}
+                    className="text-xs bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700"
+                  >
+                    Update
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Cash Drawer */}
+        <div className="bg-white border rounded-xl p-5 shadow-sm">
+          <h2 className="font-semibold mb-3">Cash Drawer</h2>
+          <div className="flex items-center gap-3">
+            <input
+              type="number"
+              className="flex-1 border rounded px-2 py-1 text-sm"
+              value={editCash}
+              onChange={e => setEditCash(e.target.value)}
+            />
+            <button
+              onClick={updateDrawer}
+              className="text-sm bg-green-600 text-white px-4 py-1.5 rounded hover:bg-green-700"
+            >
+              Update Cash
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Alerts */}
+      <div className="bg-white border rounded-xl p-5 shadow-sm mb-6">
+        <h2 className="font-semibold mb-3">Alerts ({alerts.length})</h2>
+        {alerts.length === 0 && <p className="text-sm text-zinc-400">No alerts</p>}
+        <div className="space-y-2 max-h-48 overflow-auto">
+          {alerts.map((a: any) => (
+            <div key={a.id} className={`text-sm p-3 rounded-lg border-l-4 ${
+              a.severity === 'critical' ? 'border-l-red-500 bg-red-50' :
+              a.severity === 'high' ? 'border-l-orange-500 bg-orange-50' :
+              a.severity === 'medium' ? 'border-l-yellow-500 bg-yellow-50' :
+              'border-l-blue-500 bg-blue-50'
+            }`}>
+              <span className="font-medium">{a.type}</span> — {a.recommended_action || 'No action'}
+              <span className="ml-2 text-xs text-zinc-400">[{a.status}]</span>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {/* Transactions & Log */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white border rounded-xl p-5 shadow-sm">
+          <h2 className="font-semibold mb-3">Recent Transactions</h2>
+          <div className="max-h-64 overflow-auto text-sm">
+            <table className="w-full">
+              <thead><tr className="text-left text-zinc-500"><th>Time</th><th>Provider</th><th>Type</th><th>Amount</th></tr></thead>
+              <tbody>
+                {transactions.slice(0, 10).map((t: any) => (
+                  <tr key={t.id} className="border-t">
+                    <td className="py-1 text-xs">{t.created_at?.slice(11, 19)}</td>
+                    <td>{t.display_name}</td>
+                    <td className={t.type === 'cash_out' ? 'text-red-600' : 'text-green-600'}>{t.type}</td>
+                    <td>৳{t.amount}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="bg-white border rounded-xl p-5 shadow-sm">
+          <h2 className="font-semibold mb-3">Action Log</h2>
+          <div className="max-h-64 overflow-auto text-sm">
+            {log.map((msg, i) => (
+              <div key={i} className="py-1 border-b text-zinc-600">{msg}</div>
+            ))}
+            {log.length === 0 && <p className="text-zinc-400">No actions yet</p>}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
