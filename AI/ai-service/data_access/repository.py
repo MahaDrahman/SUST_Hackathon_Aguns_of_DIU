@@ -52,18 +52,30 @@ def transactions_in_hour_bucket(
     provider_id: ProviderEnum,
     hour_of_day: int,
     lookback_days: int = 7,
+    exclude_since: Optional[datetime] = None,
 ) -> List[Dict]:
-    """Used by Detector A baseline (same hour-of-day, trailing N days)."""
+    """Used by Detector A and E baselines (same hour-of-day, trailing N days).
+
+    `exclude_since`: if set, exclude rows with `ts >= exclude_since`. Detector E
+    uses this to drop the current-window rows from its baseline so a spike
+    doesn't inflate the baseline it is being compared against.
+    """
+    where_extra = ""
+    params: List = [agent_id, provider_id.value, f"-{lookback_days} days", hour_of_day]
+    if exclude_since is not None:
+        where_extra = "  AND ts < ?"
+        params.append(exclude_since)
     cur = conn.execute(
-        """
+        f"""
         SELECT tx_id, ts, amount, status
         FROM transactions
         WHERE agent_id = ?
           AND provider_id = ?
           AND ts >= datetime('now', ?)
           AND CAST(strftime('%H', ts) AS INTEGER) = ?
+          {where_extra}
         """,
-        (agent_id, provider_id.value, f"-{lookback_days} days", hour_of_day),
+        params,
     )
     return [dict(row) for row in cur.fetchall()]
 

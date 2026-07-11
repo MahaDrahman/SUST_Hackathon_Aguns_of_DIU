@@ -13,6 +13,7 @@ Cross-references:
 - Anomaly + CompositeSignal       — refined plan §4.8
 - ProviderFeedStatus              — refined plan §5.3
 """
+
 from datetime import datetime
 from typing import Annotated, Any, Dict, List, Literal, Optional
 
@@ -26,6 +27,7 @@ from pydantic import BaseModel, BeforeValidator, Field
 # invisible to consumers.
 # ---------------------------------------------------------------------------
 
+
 def _validate_aware_dt(v: Optional[datetime]) -> Optional[datetime]:
     """Reject naive datetimes; accept None for Optional fields."""
     if v is None:
@@ -33,7 +35,7 @@ def _validate_aware_dt(v: Optional[datetime]) -> Optional[datetime]:
     if isinstance(v, datetime) and v.tzinfo is None:
         raise ValueError(
             "Datetime must be timezone-aware. "
-            "Use a UTC-offset string (\"2026-01-01T00:00:00Z\") "
+            'Use a UTC-offset string ("2026-01-01T00:00:00Z") '
             "or a datetime with tzinfo=timezone.utc."
         )
     return v
@@ -58,10 +60,12 @@ from .enums import (  # noqa: E402 — split import groups for clarity
 # Request models
 # -----------------------------
 
+
 class NarrateRequest(BaseModel):
     template_key: str = Field(..., description="e.g. 'forecast_warning_provider'")
     vars: Dict[str, Any] = Field(
-        default_factory=dict, description="template variables",
+        default_factory=dict,
+        description="template variables",
     )
 
 
@@ -71,6 +75,7 @@ class ForecastQuery(BaseModel):
     demand_mult_provider takes precedence over demand_mult if both are
     present.
     """
+
     demand_mult: float = Field(1.0, ge=0.1, le=10.0)
     # Format: "bkash:2.5,nagad:1.0,rocket:1.0"  (comma-separated k:v)
     demand_mult_provider: Optional[str] = None
@@ -80,12 +85,14 @@ class ForecastQuery(BaseModel):
 # Forecast responses (refined plan §3.9)
 # -----------------------------
 
+
 class ForecastResponse(BaseModel):
     agent_id: str
     scope: ScopeEnum
     provider_id: Optional[ProviderEnum] = None
     current_balance: float = Field(
-        ..., ge=0.0,
+        ...,
+        ge=0.0,
         description="Clamped to 0; negative upstream values are warned, not propagated.",
     )
     burn_rate_bdt_per_min: float
@@ -114,6 +121,7 @@ class ForecastResponse(BaseModel):
 
 class MultiForecastResponse(BaseModel):
     """Returned by /forecast/{agent_id} — one ForecastResponse per scope."""
+
     agent_id: str
     forecasts: List[ForecastResponse]
     total_balance: float
@@ -123,6 +131,7 @@ class MultiForecastResponse(BaseModel):
 # -----------------------------
 # Anomaly responses (refined plan §4.8)
 # -----------------------------
+
 
 class TxRef(BaseModel):
     tx_id: str
@@ -134,6 +143,7 @@ class TxRef(BaseModel):
 class CompositeSignal(BaseModel):
     """Added by combine_anomalies (chunk 09). Never required on a single
     anomaly — only present when 2+ distinct anomaly types co-occur."""
+
     co_occurring_types: List[AnomalyTypeEnum]
     composite_score: float = Field(..., ge=0.0, le=1.0)
     composite_severity: SeverityEnum  # MEDIUM or HIGH in practice
@@ -146,7 +156,7 @@ class AnomalyEvidence(BaseModel):
     extra: Dict[str, Any] = Field(
         default_factory=dict,
         description="Type-specific (z_score, amount_bucket, diff_pct, "
-                    "structuring total/avg, failure ratio, etc.)",
+        "structuring total/avg, failure ratio, etc.)",
     )
 
 
@@ -160,7 +170,7 @@ class Anomaly(BaseModel):
     threshold_used: float = Field(
         ...,
         description="The actual threshold applied — adaptive per entity; "
-                    "transparency for the evidence panel.",
+        "transparency for the evidence panel.",
     )
     evidence: AnomalyEvidence
     explanation_en: str
@@ -187,6 +197,7 @@ class AnomalyBatchResponse(BaseModel):
 # -----------------------------
 # Data quality responses (refined plan §5.3)
 # -----------------------------
+
 
 class ProviderFeedStatus(BaseModel):
     provider_id: ProviderEnum
@@ -220,6 +231,7 @@ class DataQualityConflictsResponse(BaseModel):
 # Narration responses (chunk 12)
 # -----------------------------
 
+
 class NarrateResponse(BaseModel):
     template_key: str
     en: str
@@ -229,6 +241,7 @@ class NarrateResponse(BaseModel):
 # -----------------------------
 # Health
 # -----------------------------
+
 
 class HealthResponse(BaseModel):
     status: Literal["ok"]
@@ -240,6 +253,7 @@ class HealthResponse(BaseModel):
 # -----------------------------
 # Metrics responses (chunk 13)
 # -----------------------------
+
 
 class LeadTimeResponse(BaseModel):
     mean_minutes: float
@@ -259,9 +273,9 @@ class PrecisionAtKResponse(BaseModel):
 class CalibrationBucket(BaseModel):
     bucket: ConfidenceEnum
     n_forecasts: int
-    claimed_coverage: float       # typically 0.80 (p10–p90)
-    actual_coverage: float        # fraction of outcomes that fell in [p10,p90]
-    gap: float                    # |claimed - actual|
+    claimed_coverage: float  # typically 0.80 (p10–p90)
+    actual_coverage: float  # fraction of outcomes that fell in [p10,p90]
+    gap: float  # |claimed - actual|
 
 
 class CalibrationResponse(BaseModel):
@@ -297,6 +311,7 @@ class LatencyResponse(BaseModel):
 # -----------------------------
 # Error envelope
 # -----------------------------
+
 
 class ErrorResponse(BaseModel):
     error: str

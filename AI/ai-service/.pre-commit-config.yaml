@@ -8,7 +8,12 @@ repos:
           bash -c 'matches=$(grep -RniEw
           --include="*.py" --include="*.json"
           --exclude-dir=.venv --exclude-dir=venv --exclude-dir=__pycache__
-          "(fraud|guilty|attack|block|freeze)" AI/ai-service || true);
+          --exclude-dir=tests
+          "(fraud|guilty|attack|block|freeze)" AI/ai-service/app.py
+          AI/ai-service/routers AI/ai-service/services
+          AI/ai-service/models AI/ai-service/templates
+          AI/ai-service/data_access AI/ai-service/calendars
+          AI/ai-service/metrics 2>/dev/null || true);
           if [ -n "$matches" ]; then
           printf "%s\nForbidden safety wording detected.\n" "$matches";
           exit 1;

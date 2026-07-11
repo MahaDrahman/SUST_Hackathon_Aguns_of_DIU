@@ -4,6 +4,7 @@ Why a dedicated file: keeping Enum definitions in one place makes the
 forbidden-word pre-commit hook easier to audit and lets the Node.js team
 generate a single TS enum definition from OpenAPI.
 """
+
 from enum import Enum
 
 
@@ -48,7 +49,7 @@ class AnomalyTypeEnum(str, Enum):
     VELOCITY_SPIKE = "VELOCITY_SPIKE"
     REPEATED_AMOUNT = "REPEATED_AMOUNT"
     BALANCE_CONFLICT = "BALANCE_CONFLICT"
-    STRUCTURING_PATTERN = "STRUCTURING_PATTERN"        # NEW in refined plan
+    STRUCTURING_PATTERN = "STRUCTURING_PATTERN"  # NEW in refined plan
     ABNORMAL_FAILURE_RATE = "ABNORMAL_FAILURE_RATE"  # NEW in refined plan
 
 

@@ -59,6 +59,34 @@ def db_conn():
     conn.close()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_metrics_cache():
+    """Move any pre-existing cached metric JSONs aside for the duration of
+    the test session, then restore them. Without this, the on-disk cache
+    from `python -m metrics.eval` would override the query parameters
+    passed by tests (e.g. `?k=5`) and make assertions nondeterministic.
+    """
+    import shutil
+    from pathlib import Path
+
+    cache_dir = Path(__file__).resolve().parent.parent / "metrics" / "results"
+    backup_dir = cache_dir.with_suffix(".results_backup")
+    if cache_dir.exists() and any(cache_dir.glob("*.json")):
+        if backup_dir.exists():
+            shutil.rmtree(backup_dir)
+        shutil.copytree(cache_dir, backup_dir)
+        for f in cache_dir.glob("*.json"):
+            f.unlink()
+    try:
+        yield
+    finally:
+        if backup_dir.exists():
+            for f in cache_dir.glob("*.json"):
+                f.unlink()
+            shutil.copytree(backup_dir, cache_dir, dirs_exist_ok=True)
+            shutil.rmtree(backup_dir)
+
+
 @pytest.fixture
 def seeded_db(db_conn):
     """One agent (AG-014), 3 providers, 4 feed updates, 10 transactions."""

@@ -1,0 +1,19 @@
+{
+  "forecast_warning_provider": "Your $provider_name balance may run out around $eta_time.",
+  "forecast_warning_cash": "Your cash drawer may run out around $eta_time.",
+  "forecast_action_topup": "Request top-up within 60 minutes.",
+  "forecast_action_field_officer": "Contact your field officer.",
+  "forecast_volatile_regime": "Activity just changed — estimate is less certain than usual.",
+  "anomaly_velocity": "Transaction speed is $z_score times higher than usual.",
+  "anomaly_repeated": "$count transactions of ~$amount BDT from $accounts accounts in $window min.",
+  "anomaly_conflict": "Reported and expected balances differ by $diff_pct.",
+  "anomaly_structuring": "$count small transactions totaling $total BDT from one account in $window min.",
+  "anomaly_failure_rate": "Failure rate is $ratio times higher than usual.",
+  "anomaly_composite": "Multiple independent signals fired together — stronger evidence for review.",
+  "data_quality_stale": "Provider $provider_name feed is stale. Estimate unreliable.",
+  "confidence_unknown": "Not enough data for an estimate.",
+  "advisory_banner": "Advisory signal only — for situational awareness, not an enforcement decision.",
+  "routing_new_case": "Alert assigned to $assignee. Awaiting acknowledgement.",
+  "routing_provider_ops": "Routed to provider operations — likely a system-side issue, not agent activity.",
+  "resolution_closed": "Case resolved by $resolver. Audit log updated."
+}

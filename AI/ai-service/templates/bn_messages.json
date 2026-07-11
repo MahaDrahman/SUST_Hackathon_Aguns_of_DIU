@@ -1,0 +1,19 @@
+{
+  "forecast_warning_provider": "$provider_name ব্যালেন্স $eta_time এর মধ্যে শেষ হতে পারে।",
+  "forecast_warning_cash": "নগদ টাকা $eta_time এর মধ্যে শেষ হতে পারে।",
+  "forecast_action_topup": "৬০ মিনিটের মধ্যে টপ-আপের অনুরোধ করুন।",
+  "forecast_action_field_officer": "ক্ষেত্র কর্মকর্তার সাথে যোগাযোগ করুন।",
+  "forecast_volatile_regime": "কার্যক্রম সবে পরিবর্তিত হয়েছে — অনুমান স্বাভাবিকের চেয়ে কম নিশ্চিত।",
+  "anomaly_velocity": "লেনদেনের গতি স্বাভাবিকের তুলনায় $z_score গুণ বেশি।",
+  "anomaly_repeated": "$window মিনিটে $accountsটি অ্যাকাউন্ট থেকে $countটি প্রায় $amount টাকার লেনদেন।",
+  "anomaly_conflict": "রিপোর্ট করা এবং প্রত্যাশিত ব্যালেন্স $diff_pct আলাদা।",
+  "anomaly_structuring": "একই অ্যাকাউন্ট থেকে $window মিনিটে $countটি ছোট লেনদেনে মোট $total টাকা।",
+  "anomaly_failure_rate": "গত $window মিনিটে ব্যর্থ লেনদেনের হার স্বাভাবিকের তুলনায় $ratio গুণ বেশি।",
+  "anomaly_composite": "একাধিক স্বতন্ত্র সংকেত একসাথে দেখা গেছে — পর্যালোচনার জন্য শক্তিশালী প্রমাণ।",
+  "data_quality_stale": "$provider_name প্রোভাইডারের ফিড পুরনো। অনুমান অনির্ভরযোগ্য।",
+  "confidence_unknown": "অনুমানের জন্য যথেষ্ট তথ্য নেই।",
+  "advisory_banner": "শুধুমাত্র পরামর্শমূলক সংকেত — পরিস্থিতি সম্যক ধারণার জন্য, প্রয়োগের সিদ্ধান্ত নয়।",
+  "routing_new_case": "সতর্কতা $assignee-এ বরাদ্দ। স্বীকৃতির অপেক্ষায়।",
+  "routing_provider_ops": "প্রোভাইডার অপারেশনসে পাঠানো হয়েছে — সম্ভবত সিস্টেম-পার্শ্বীয় সমস্যা।",
+  "resolution_closed": "$resolver দ্বারা মামলা সমাধান করা হয়েছে। অডিট লগ আপডেট।"
+}
