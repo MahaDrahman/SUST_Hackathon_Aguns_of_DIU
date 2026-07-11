@@ -1,0 +1,32 @@
+repos:
+  - repo: local
+    hooks:
+      - id: forbidden-words
+        name: Forbidden safety words check
+        description: Refuse unsafe claims or account-control instructions.
+        entry: >-
+          bash -c 'matches=$(grep -RniEw
+          --include="*.py" --include="*.json"
+          --exclude-dir=.venv --exclude-dir=venv --exclude-dir=__pycache__
+          "(fraud|guilty|attack|block|freeze)" AI/ai-service || true);
+          if [ -n "$matches" ]; then
+          printf "%s\nForbidden safety wording detected.\n" "$matches";
+          exit 1;
+          fi'
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: ruff
+        name: ruff lint
+        entry: ruff check --fix
+        language: system
+        types_or: [python]
+        pass_filenames: false
+
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format
+        language: system
+        types_or: [python]
+        pass_filenames: false
