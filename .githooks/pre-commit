@@ -1,0 +1,13 @@
+#!/bin/sh
+set -eu
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+
+staged_files=$(git diff --cached --name-only --diff-filter=ACMR)
+if ! printf '%s\n' "$staged_files" | grep -Eq '^prompts/.+\.md$'; then
+  printf '%s\n' \
+    "Commit rejected: stage a Markdown file under prompts/ containing the prompt for this commit." \
+    "See DEVELOPMENT.md for the required workflow." >&2
+  exit 1
+fi
