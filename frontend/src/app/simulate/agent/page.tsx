@@ -11,6 +11,7 @@ export default function AgentDashboard() {
   const [transactions, setTransactions] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<any[]>([]);
   const [providers, setProviders] = useState<any[]>([]);
+  const [projection, setProjection] = useState<any>(null);
   const [editCash, setEditCash] = useState('');
   const [editBalance, setEditBalance] = useState<Record<string, string>>({});
   const [log, setLog] = useState<string[]>([]);
@@ -33,6 +34,7 @@ export default function AgentDashboard() {
       d.balances.forEach((b: any) => { m[b.provider_id] = String(b.e_money_balance); });
       setEditBalance(m);
     }).catch(() => {});
+    api.projection.get(id).then(setProjection).catch(() => {});
     api.transactions.list({ agent_id: String(id) }).then(setTransactions).catch(() => {});
     api.alerts.list().then(d => setAlerts(d.filter((a: any) => a.agent_id === id))).catch(() => {});
   };
@@ -45,7 +47,7 @@ export default function AgentDashboard() {
     const val = parseFloat(editCash);
     if (isNaN(val)) return;
     await api.drawer.set(selectedId, val);
-    addLog(`Updated cash drawer to ৳${val}`);
+    addLog(`Updated shared cash to ৳${val}`);
     loadData(selectedId);
   };
 
@@ -59,6 +61,20 @@ export default function AgentDashboard() {
 
   const totalCash = drawer ? drawer.physical_cash : 0;
   const totalEmoney = balances.reduce((s, b) => s + b.e_money_balance, 0);
+
+  const formatTime = (iso: string | null) => {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+  };
+
+  const projectionBadge = (mins: number | null) => {
+    if (mins === null) return <span className="text-green-600 text-xs font-medium">Stable</span>;
+    if (mins < 30) return <span className="text-red-600 text-xs font-bold">Critical ({Math.round(mins)} min)</span>;
+    if (mins < 60) return <span className="text-orange-500 text-xs font-bold">Warning ({Math.round(mins)} min)</span>;
+    if (mins < 180) return <span className="text-yellow-600 text-xs font-medium">{Math.round(mins)} min</span>;
+    return <span className="text-green-600 text-xs">{Math.round(mins)} min</span>;
+  };
 
   return (
     <div className="p-6 max-w-6xl mx-auto">
@@ -80,41 +96,68 @@ export default function AgentDashboard() {
       {/* Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
         <div className="bg-white border rounded-xl p-5 shadow-sm">
-          <div className="text-sm text-zinc-500">Physical Cash</div>
+          <div className="text-sm text-zinc-500">Shared Cash (Physical Drawer)</div>
           <div className="text-2xl font-bold text-green-700">৳{totalCash.toLocaleString()}</div>
+          {projection && <div className="mt-1">{projectionBadge(projection.cash_exhaustion_minutes)}</div>}
         </div>
         <div className="bg-white border rounded-xl p-5 shadow-sm">
-          <div className="text-sm text-zinc-500">Total E-Money</div>
+          <div className="text-sm text-zinc-500">Total E-Money (All Providers)</div>
           <div className="text-2xl font-bold text-blue-700">৳{totalEmoney.toLocaleString()}</div>
         </div>
         <div className="bg-white border rounded-xl p-5 shadow-sm">
-          <div className="text-sm text-zinc-500">Total Value</div>
+          <div className="text-sm text-zinc-500">Total Combined Value</div>
           <div className="text-2xl font-bold text-zinc-900">৳{(totalCash + totalEmoney).toLocaleString()}</div>
         </div>
       </div>
 
+      {/* Projection / Pressure */}
+      {projection && projection.highest_pressure && (
+        <div className={`mb-6 p-4 rounded-xl border-l-4 ${
+          projection.highest_pressure.exhaustion_minutes < 30 ? 'border-l-red-500 bg-red-50' :
+          projection.highest_pressure.exhaustion_minutes < 60 ? 'border-l-orange-500 bg-orange-50' :
+          'border-l-yellow-500 bg-yellow-50'
+        }`}>
+          <div className="font-medium">
+            Highest Pressure: <span className="font-bold">{projection.highest_pressure.name}</span>
+            {' '}~{Math.round(projection.highest_pressure.exhaustion_minutes)} minutes remaining
+          </div>
+          <div className="text-sm text-zinc-600 mt-1">
+            Shared cash runs out at {formatTime(projection.cash_exhaustion_at)}
+            {' · '}Confidence: {Math.round(projection.cash_confidence * 100)}%
+          </div>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-        {/* Balances */}
+        {/* Provider Balances */}
         <div className="bg-white border rounded-xl p-5 shadow-sm">
-          <h2 className="font-semibold mb-3">Provider Balances</h2>
+          <h2 className="font-semibold mb-3">Provider E-Money Balances (Separate Accounts)</h2>
           <div className="space-y-3">
             {providers.map((p: any) => {
               const bal = balances.find((b: any) => b.provider_id === p.id);
+              const pp = projection?.provider_projections?.find((x: any) => x.provider_id === p.id);
               return (
-                <div key={p.id} className="flex items-center gap-3">
-                  <span className="w-16 text-sm font-medium">{p.display_name}</span>
-                  <input
-                    type="number"
-                    className="flex-1 border rounded px-2 py-1 text-sm"
-                    value={editBalance[p.id] ?? ''}
-                    onChange={e => setEditBalance(prev => ({ ...prev, [p.id]: e.target.value }))}
-                  />
-                  <button
-                    onClick={() => updateBalance(p.id)}
-                    className="text-xs bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700"
-                  >
-                    Update
-                  </button>
+                <div key={p.id} className="flex flex-col gap-1 pb-2 border-b">
+                  <div className="flex items-center gap-3">
+                    <span className="w-20 text-sm font-medium">{p.display_name}</span>
+                    <input
+                      type="number"
+                      className="flex-1 border rounded px-2 py-1 text-sm"
+                      value={editBalance[p.id] ?? ''}
+                      onChange={e => setEditBalance(prev => ({ ...prev, [p.id]: e.target.value }))}
+                    />
+                    <button
+                      onClick={() => updateBalance(p.id)}
+                      className="text-xs bg-blue-600 text-white px-3 py-1 rounded hover:bg-blue-700"
+                    >
+                      Update
+                    </button>
+                  </div>
+                  {pp && (
+                    <div className="text-xs text-zinc-500 ml-20">
+                      Net depletion: ৳{pp.net_depletion_rate}/min · {projectionBadge(pp.exhaustion_minutes)}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -123,8 +166,8 @@ export default function AgentDashboard() {
 
         {/* Cash Drawer */}
         <div className="bg-white border rounded-xl p-5 shadow-sm">
-          <h2 className="font-semibold mb-3">Cash Drawer</h2>
-          <div className="flex items-center gap-3">
+          <h2 className="font-semibold mb-3">Shared Cash Drawer</h2>
+          <div className="flex items-center gap-3 mb-3">
             <input
               type="number"
               className="flex-1 border rounded px-2 py-1 text-sm"
@@ -138,6 +181,15 @@ export default function AgentDashboard() {
               Update Cash
             </button>
           </div>
+          {projection && (
+            <div className="text-sm text-zinc-600 bg-zinc-50 rounded-lg p-3">
+              <div>Net cash depletion: ৳{(
+                projection.provider_projections?.reduce((s: number, p: any) => s + p.net_depletion_rate, 0) || 0
+              ).toFixed(2)}/min (cash_out − cash_in)</div>
+              <div>Projected exhaustion: {formatTime(projection.cash_exhaustion_at)}</div>
+              <div>Confidence: {Math.round(projection.cash_confidence * 100)}%</div>
+            </div>
+          )}
         </div>
       </div>
 

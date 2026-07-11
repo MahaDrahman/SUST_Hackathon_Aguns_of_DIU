@@ -342,6 +342,127 @@ const getAlertHistory = (alert_id: number) => {
 	return db.prepare('SELECT * FROM alert_history WHERE alert_id = ? ORDER BY created_at ASC').all(alert_id);
 };
 
+// --- Projection (run-rate math) ---
+
+interface ProjectionResult {
+	agent_id: number;
+	shared_cash: number;
+	cash_exhaustion_minutes: number | null;
+	cash_exhaustion_at: string | null;
+	cash_confidence: number;
+	provider_projections: Array<{
+		provider_id: number;
+		provider_name: string;
+		display_name: string;
+		e_money_balance: number;
+		exhaustion_minutes: number | null;
+		exhaustion_at: string | null;
+		confidence: number;
+		net_depletion_rate: number;
+	}>;
+	highest_pressure: {
+		type: 'shared_cash' | 'provider';
+		name: string;
+		exhaustion_minutes: number;
+	} | null;
+}
+
+const getProjection = (agent_id: number): ProjectionResult | null => {
+	const db = getDb();
+
+	// Get cash drawer
+	const drawer = db.prepare('SELECT * FROM cash_drawer WHERE agent_id = ?').get(agent_id) as CashDrawer | undefined;
+	const shared_cash = drawer ? drawer.physical_cash : 0;
+
+	// Get all providers
+	const providers = db.prepare('SELECT * FROM providers').all() as Provider[];
+
+	// Get net flow per minute in last 1 hour
+	// cash_out reduces physical cash, cash_in increases it
+	const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString().replace('T', ' ').substring(0, 19);
+	const cashFlow = db.prepare(`
+		SELECT
+			COUNT(*) as tx_count,
+			COALESCE(SUM(CASE WHEN type = 'cash_out' THEN amount ELSE 0 END), 0) as total_out,
+			COALESCE(SUM(CASE WHEN type = 'cash_in' THEN amount ELSE 0 END), 0) as total_in
+		FROM transactions
+		WHERE agent_id = ? AND created_at >= ?
+	`).get(agent_id, cutoff) as { tx_count: number; total_out: number; total_in: number };
+
+	// Get per-provider net flow
+	const perProviderFlow = db.prepare(`
+		SELECT
+			provider_id,
+			COUNT(*) as tx_count,
+			COALESCE(SUM(CASE WHEN type = 'cash_in' THEN amount ELSE 0 END), 0) as total_in,
+			COALESCE(SUM(CASE WHEN type = 'cash_out' THEN amount ELSE 0 END), 0) as total_out
+		FROM transactions
+		WHERE agent_id = ? AND created_at >= ?
+		GROUP BY provider_id
+	`).all(agent_id, cutoff) as Array<{ provider_id: number; tx_count: number; total_in: number; total_out: number }>;
+
+	const minutes_elapsed = 60;
+	const net_cash_depletion_rate = minutes_elapsed > 0 ? (cashFlow.total_out - cashFlow.total_in) / minutes_elapsed : 0;
+	const tx_count = cashFlow.tx_count;
+
+	// Shared cash projection: cash_out - cash_in depletes physical cash
+	const cash_exhaustion_minutes = net_cash_depletion_rate > 0 ? shared_cash / net_cash_depletion_rate : null;
+	const cash_exhaustion_at = cash_exhaustion_minutes !== null
+		? new Date(Date.now() + cash_exhaustion_minutes * 60 * 1000).toISOString()
+		: null;
+	const cash_confidence = Math.min(tx_count / 10, 1);
+
+	// Per-provider projections: cash_in increases e-money, cash_out decreases it
+	const provider_projections = providers.map(p => {
+		const flow = perProviderFlow.find(o => o.provider_id === p.id);
+		const net_e_money_depletion_rate = flow && minutes_elapsed > 0
+			? (flow.total_out - flow.total_in) / minutes_elapsed
+			: 0;
+
+		const bal = db.prepare('SELECT e_money_balance FROM provider_balances WHERE agent_id = ? AND provider_id = ?').get(agent_id, p.id) as { e_money_balance: number } | undefined;
+		const balance = bal ? bal.e_money_balance : 0;
+
+		const exhaustion_minutes = net_e_money_depletion_rate > 0 ? balance / net_e_money_depletion_rate : null;
+		const exhaustion_at = exhaustion_minutes !== null
+			? new Date(Date.now() + exhaustion_minutes * 60 * 1000).toISOString()
+			: null;
+
+		return {
+			provider_id: p.id,
+			provider_name: p.name,
+			display_name: p.display_name,
+			e_money_balance: balance,
+			exhaustion_minutes,
+			exhaustion_at,
+			confidence: Math.min((flow ? flow.tx_count : 0) / 6, 1),
+			net_depletion_rate: Math.round(net_e_money_depletion_rate * 100) / 100,
+		};
+	});
+
+	// Determine highest pressure
+	const allCandidates: Array<{ type: 'shared_cash' | 'provider'; name: string; exhaustion_minutes: number }> = [];
+	if (cash_exhaustion_minutes !== null) {
+		allCandidates.push({ type: 'shared_cash', name: 'Shared Cash', exhaustion_minutes: cash_exhaustion_minutes });
+	}
+	for (const pp of provider_projections) {
+		if (pp.exhaustion_minutes !== null) {
+			allCandidates.push({ type: 'provider', name: pp.display_name, exhaustion_minutes: pp.exhaustion_minutes });
+		}
+	}
+	allCandidates.sort((a, b) => a.exhaustion_minutes - b.exhaustion_minutes);
+	const highest_pressure = allCandidates.length > 0 ? allCandidates[0] : null;
+
+	return {
+		agent_id,
+		shared_cash,
+		cash_exhaustion_minutes,
+		cash_exhaustion_at,
+		cash_confidence,
+		provider_projections,
+		highest_pressure,
+	};
+};
+
 export {
 	ROLES, Role,
 	getAllAgents, getAgentById, createAgent, updateAgent, deleteAgent, findUserByPhone,
@@ -350,4 +471,5 @@ export {
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
 	getAlerts, createAlert, updateAlertStatus, getAlertHistory,
+	getProjection,
 };

@@ -3,8 +3,7 @@ const router = express.Router();
 import controllers from '../controllers';
 import { authenticate, requireAdmin } from '../middlewares/auth';
 
-router.use(authenticate, requireAdmin);
-
+// Public read
 router.get('/', async (req: express.Request, res: express.Response) => {
 	try {
 		const result = await controllers.listStakeholders(req);
@@ -23,7 +22,8 @@ router.get('/:id', async (req: express.Request, res: express.Response) => {
 	}
 });
 
-router.post('/', async (req: express.Request, res: express.Response) => {
+// Admin-only write
+router.post('/', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {
 	try {
 		const result = await controllers.createStakeholder(req);
 		res.status(201).json({ success: true, data: result });
@@ -32,7 +32,7 @@ router.post('/', async (req: express.Request, res: express.Response) => {
 	}
 });
 
-router.put('/:id', async (req: express.Request, res: express.Response) => {
+router.put('/:id', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {
 	try {
 		const result = await controllers.updateStakeholder(req);
 		res.json({ success: true, data: result });
@@ -41,7 +41,7 @@ router.put('/:id', async (req: express.Request, res: express.Response) => {
 	}
 });
 
-router.delete('/:id', async (req: express.Request, res: express.Response) => {
+router.delete('/:id', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {
 	try {
 		const result = await controllers.deleteStakeholder(req);
 		res.json({ success: true, data: result });

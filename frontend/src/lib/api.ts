@@ -32,6 +32,9 @@ export const api = {
   liquidity: {
     get: (agentId: number) => request(`/operations/agents/${agentId}/liquidity`),
   },
+  projection: {
+    get: (agentId: number) => request(`/operations/agents/${agentId}/projection`),
+  },
   transactions: {
     list: (params?: Record<string, string>) => {
       const qs = params ? '?' + new URLSearchParams(params).toString() : '';

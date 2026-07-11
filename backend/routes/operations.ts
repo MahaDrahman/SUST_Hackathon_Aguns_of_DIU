@@ -53,6 +53,16 @@ router.put('/agents/:agentId/balances', async (req: express.Request, res: expres
 	}
 });
 
+// Projection (forward-looking liquidity)
+router.get('/agents/:agentId/projection', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.getProjection(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
 // Liquidity (read for simulation + admin)
 router.get('/agents/liquidity', async (req: express.Request, res: express.Response) => {
 	try {

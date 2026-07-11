@@ -6,7 +6,7 @@ import {
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
 	getAlerts, createAlert, updateAlertStatus, getAlertHistory,
-	getAgentById,
+	getAgentById, getProjection,
 } from '../schemas';
 
 // --- Providers ---
@@ -110,11 +110,19 @@ const getAlertAudit = async (req: express.Request): Promise<object> => {
 	return getAlertHistory(id);
 };
 
+const getProjectionHandler = async (req: express.Request): Promise<object> => {
+	const agent_id = parseInt(req.params.agentId);
+	const projection = getProjection(agent_id);
+	if (!projection) throw new NotFound('Agent not found');
+	return projection;
+};
+
 const operationsApi = {
 	listProviders, addProvider,
 	getDrawer, setDrawer,
 	listBalances, showLiquidity, listAgentLiquidity, setBalance,
 	sendTransaction, listTransactions,
 	listAlerts, createNewAlert, updateAlert, getAlertAudit,
+	getProjection: getProjectionHandler,
 };
 export default operationsApi;

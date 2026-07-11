@@ -34,6 +34,7 @@ const setDrawer = (req: Request): Promise<object> => api.operations.setDrawer(re
 const listBalances = (req: Request): Promise<object> => api.operations.listBalances(req);
 const showLiquidity = (req: Request): Promise<object> => api.operations.showLiquidity(req);
 const listAgentLiquidity = (req: Request): Promise<object> => api.operations.listAgentLiquidity(req);
+const getProjection = (req: Request): Promise<object> => api.operations.getProjection(req);
 const setBalance = (req: Request): Promise<object> => api.operations.setBalance(req);
 const sendTransaction = (req: Request): Promise<object> => api.operations.sendTransaction(req);
 const listTransactions = (req: Request): Promise<object> => api.operations.listTransactions(req);
@@ -50,7 +51,7 @@ const controllers = {
 	listStakeholders, getStakeholder, createStakeholder, updateStakeholder, deleteStakeholder,
 	listProviders, addProvider,
 	getDrawer, setDrawer,
-	listBalances, showLiquidity, listAgentLiquidity, setBalance,
+	listBalances, showLiquidity, listAgentLiquidity, getProjection, setBalance,
 	sendTransaction, listTransactions,
 	listAlerts, createNewAlert, updateAlert, getAlertAudit,
 };
