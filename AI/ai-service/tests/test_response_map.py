@@ -60,7 +60,7 @@ def test_lookup_handles_missing_vars():
 
 def test_action_matrix_high_requires_review_escalates_area_manager():
     out = response_map.lookup(
-        AnomalyTypeEnum.STRUCTURING_PATTERN,
+        AnomalyTypeEnum.VELOCITY_SPIKE,
         SeverityEnum.HIGH,
         RecommendationEnum.REQUIRES_REVIEW,
     )
@@ -69,7 +69,7 @@ def test_action_matrix_high_requires_review_escalates_area_manager():
 
 def test_action_matrix_medium_monitor_is_monitor_only():
     out = response_map.lookup(
-        AnomalyTypeEnum.ODD_HOUR_ACTIVITY,
+        AnomalyTypeEnum.RATIO_DRIFT,
         SeverityEnum.MEDIUM,
         RecommendationEnum.MONITOR,
     )
@@ -78,7 +78,7 @@ def test_action_matrix_medium_monitor_is_monitor_only():
 
 def test_action_matrix_medium_unusual_is_hold_for_audit():
     out = response_map.lookup(
-        AnomalyTypeEnum.STRUCTURING_PATTERN,
+        AnomalyTypeEnum.CIRCULAR_ACTIVITY,
         SeverityEnum.MEDIUM,
         RecommendationEnum.UNUSUAL,
     )
@@ -87,7 +87,7 @@ def test_action_matrix_medium_unusual_is_hold_for_audit():
 
 def test_action_matrix_high_investigate_escalates_review_team():
     out = response_map.lookup(
-        AnomalyTypeEnum.CROSS_PROVIDER_TIMING,
+        AnomalyTypeEnum.POST_FLAG_CHURN,
         SeverityEnum.HIGH,
         RecommendationEnum.INVESTIGATE,
     )

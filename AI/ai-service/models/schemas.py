@@ -360,3 +360,64 @@ class ErrorResponse(BaseModel):
     error: str
     code: str
     detail: Optional[str] = None
+
+
+# -----------------------------
+# Phase-7: adaptive thresholds (outcomes → calibration)
+# -----------------------------
+
+
+class OutcomeIn(BaseModel):
+    """Body of POST /outcomes — a human-decided outcome for one anomaly.
+
+    ``anomaly_id`` matches the AI service's ``Anomaly.anomaly_id`` field.
+    The optional meta fields are denormalized at write time so the
+    calibration step doesn't need to rejoin back to the alert table.
+    """
+
+    anomaly_id: str
+    outcome: Literal["confirmed", "false_positive", "inconclusive"]
+    decided_by: Optional[str] = None
+    decided_at: Optional[AwareDatetime] = None
+    agent_id: Optional[str] = None
+    provider_id: Optional[ProviderEnum] = None
+    ai_type: Optional[str] = None
+    ai_score: Optional[float] = None
+    ai_version: Optional[str] = None
+
+
+class OutcomeAck(BaseModel):
+    ok: bool
+    recomputed: bool
+    total_outcomes_30d: int
+
+
+class DetectorOutcomes(BaseModel):
+    """30-day outcome counts for one detector."""
+
+    detector: str
+    confirmed: int
+    false_positive: int
+    inconclusive: int
+    total: int
+    precision_at_10: Optional[float] = None  # None when total < 10
+    multiplier: float = 1.0
+
+
+class AutoCalibrationResponse(BaseModel):
+    """GET /metrics/auto-calibration — used by the admin dashboard.
+
+    Named to disambiguate from the forecast-coverage
+    ``CalibrationResponse`` (chunk 13). Different shape: this one
+    reports analyst-decided anomaly precision + the multipliers the
+    tuner is currently applying, while the chunk-13 one reports the
+    p10-p90 coverage gap on the forecaster.
+
+    ``outcomes_30d`` is a list (not a dict) so the JSON keeps detector
+    ordering stable for the table render."""
+
+    outcomes_30d: List[DetectorOutcomes]
+    active_thresholds: Dict[str, float]
+    last_recomputed_at: Optional[AwareDatetime] = None
+    auto_tuning_active: bool
+    total_outcomes: int

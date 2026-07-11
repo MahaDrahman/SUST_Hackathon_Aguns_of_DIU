@@ -1,4 +1,9 @@
-"""Tests for detectors 6a (odd-hour) and 6b (implausible travel)."""
+"""Tests for detector 6b (implausible travel).
+
+Detector 6a (odd-hour) has been retired — its signal is subsumed by
+BEHAVIORAL_DISTANCE which includes hour-of-day as one dimension of the
+entity feature vector.
+"""
 
 from datetime import datetime, timedelta
 
@@ -7,11 +12,11 @@ from services import anomaly
 
 
 # -----------------------------
-# 6a — odd-hour
+# 6b — implausible travel
 # -----------------------------
 
 
-def _tx(db, tx_id, ts, hour_of_test_run=None):
+def _tx(db, tx_id, ts):
     db.execute(
         "INSERT INTO transactions(tx_id, agent_id, provider_id, ts, type, "
         "amount, account_hash, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -26,49 +31,6 @@ def _tx(db, tx_id, ts, hour_of_test_run=None):
             "success",
         ),
     )
-
-
-def test_odd_hour_quiet_on_no_recent_activity(seeded_db):
-    now = datetime(2026, 7, 11, 16, 0, 0)
-    out = anomaly.detect_odd_hour(seeded_db, "AG-014", ProviderEnum.BKASH, now)
-    assert out == []
-
-
-def test_odd_hour_falls_back_to_business_hours_when_no_history(seeded_db):
-    """Without historical data (test DB is empty), use global
-    business-hours fallback (8 AM – 10 PM)."""
-    now = datetime(2026, 7, 11, 3, 0, 0)  # 3 AM
-    # Insert two transactions at exactly hour 3 (inside the 60-minute window).
-    _tx(seeded_db, "n-0", datetime(2026, 7, 11, 3, 5, 0))
-    _tx(seeded_db, "n-1", datetime(2026, 7, 11, 3, 6, 0))
-    out = anomaly.detect_odd_hour(seeded_db, "AG-014", ProviderEnum.BKASH, now)
-    assert len(out) == 1
-    a = out[0]
-    assert a["type"] == "ODD_HOUR_ACTIVITY"
-    assert 3 in a["evidence"]["odd_hours"]
-    assert a["recommendation"] == "monitor"
-
-
-def test_odd_hour_respects_agent_history(seeded_db):
-    """If the agent has transactions spanning ≥7 distinct hours in the
-    last 14 days, the detector uses per-agent normal hours and only
-    flags truly odd hours."""
-    # Seed history at hours 3, 4, 5, 9, 10, 11, 12 (7 distinct hours).
-    historical = datetime(2026, 7, 5, 0, 0, 0)
-    seed_hours = [3, 4, 5, 9, 10, 11, 12]
-    for offset, h in enumerate(seed_hours):
-        ts = historical.replace(hour=h) + timedelta(days=offset % 4)
-        _tx(seeded_db, f"hist-{h}", ts)
-    now = datetime(2026, 7, 11, 3, 0, 0)
-    # Stay at hour 3 so the agent's normal-hour history covers it.
-    _tx(seeded_db, "fresh", datetime(2026, 7, 11, 3, 58, 0))
-    out = anomaly.detect_odd_hour(seeded_db, "AG-014", ProviderEnum.BKASH, now)
-    assert out == []
-
-
-# -----------------------------
-# 6b — implausible travel
-# -----------------------------
 
 
 def _zone_tx(db, tx_id, ts, zone, account="H1"):

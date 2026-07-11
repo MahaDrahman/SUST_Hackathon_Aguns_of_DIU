@@ -25,19 +25,6 @@
     "narrative_bn": "$amount টাকার কাছাকাছি কয়েকটি অনুরূপ স্থানান্তর — আরেকবার দেখা দরকার।"
   },
 
-  "STRUCTURING_PATTERN:MEDIUM:unusual": {
-    "narrative_en": "$count small transfers totaling $total BDT from one account in $window minutes — sub-threshold pattern.",
-    "narrative_bn": "একই অ্যাকাউন্ট থেকে $window মিনিটে $total টাকার $countটি ছোট স্থানান্তর — সীমার নিচের ধরন।"
-  },
-  "STRUCTURING_PATTERN:HIGH:requires_review": {
-    "narrative_en": "Heavy split pattern: $count transfers totaling $total BDT from one account in $window minutes.",
-    "narrative_bn": "ভারী বিভাজন: একই অ্যাকাউন্ট থেকে $window মিনিটে $total টাকার $countটি স্থানান্তর।"
-  },
-  "STRUCTURING_PATTERN:MEDIUM:monitor": {
-    "narrative_en": "Several sub-threshold transfers from one account — note for daily review.",
-    "narrative_bn": "একই অ্যাকাউন্ট থেকে বেশ কিছু সীমার নিচের স্থানান্তর — দৈনিক পর্যালোচনায় নোট করুন।"
-  },
-
   "BALANCE_CONFLICT:MEDIUM:requires_review": {
     "narrative_en": "Reported and expected balances differ by $diff_pct over the last $window_hours hours.",
     "narrative_bn": "গত $window_hours ঘন্টায় রিপোর্ট করা এবং প্রত্যাশিত ব্যালেন্স $diff_pct আলাদা।"
@@ -63,15 +50,6 @@
   "CIRCULAR_ACTIVITY:HIGH:requires_review": {
     "narrative_en": "Circular activity with significant volume: $count_a + $count_b transfers (~ $total BDT) in $window minutes.",
     "narrative_bn": "উল্লেখযোগ্য পরিমাণে বৃত্তাকার কার্যক্রম: $window মিনিটে $count_a + $count_b স্থানান্তর (প্রায় $total টাকা)।"
-  },
-
-  "ODD_HOUR_ACTIVITY:MEDIUM:monitor": {
-    "narrative_en": "$count transactions outside this agent's normal hours in the last $window minutes.",
-    "narrative_bn": "গত $window মিনিটে এই এজেন্টের স্বাভাবিক সময়ের বাইরে $countটি লেনদেন।"
-  },
-  "ODD_HOUR_ACTIVITY:HIGH:monitor": {
-    "narrative_en": "Unusual after-hours burst — $count transactions outside normal hours in $window minutes.",
-    "narrative_bn": "অস্বাভাবিক রাতের ঝড় — $window মিনিটে স্বাভাবিক সময়ের বাইরে $countটি লেনদেন।"
   },
 
   "IMPLAUSIBLE_TRAVEL:MEDIUM:requires_review": {
@@ -101,12 +79,52 @@
     "narrative_bn": "তীব্র অনুপাত পরিবর্তন: $days দিন ধরে ক্যাশ-ইন বেসলাইনের $shift গুণ (গড় $baseline, সর্বশেষ $current)।"
   },
 
-  "CROSS_PROVIDER_TIMING:MEDIUM:investigate": {
-    "narrative_en": "Customer $customer appeared on $providers $cooccurrences times within $window minutes at zone $zone.",
-    "narrative_bn": "গ্রাহক $customer $window মিনিটের মধ্যে $providers-এ $zone এলাকায় $cooccurrences বার দেখা গেছে।"
+  "COUNTERPARTY_CONCENTRATION:HIGH:requires_review": {
+    "narrative_en": "Counterparty concentration anomaly ($subtype): $pass_through_count counterparties show pass-through behaviour; outgoing Gini $gini; median respend $median_respend_minutes min.",
+    "narrative_bn": "প্রতিপক্ষ ঘনত্বের অস্বাভাবিকতা ($subtype): $pass_through_countটি প্রতিপক্ষে পাস-থ্রু আচরণ; আউটগোয়িং গিনি $gini; মধ্যমা রিস্পেন্ড $median_respend_minutes মিনিট।"
   },
-  "CROSS_PROVIDER_TIMING:HIGH:investigate": {
-    "narrative_en": "Strong cross-provider pattern: customer $customer appeared on $providers $cooccurrences times in $window minutes at zone $zone.",
-    "narrative_bn": "শক্তিশালী ক্রস-প্রোভাইডার ধরন: গ্রাহক $customer $window মিনিটে $providers-এ $zone এলাকায় $cooccurrences বার।"
+  "COUNTERPARTY_CONCENTRATION:MEDIUM:monitor": {
+    "narrative_en": "Counterparty concentration signal ($subtype): Gini $gini across accounts; median respend $median_respend_minutes min.",
+    "narrative_bn": "প্রতিপক্ষ ঘনত্বের সংকেত ($subtype): অ্যাকাউন্ট জুড়ে গিনি $gini; মধ্যমা রিস্পেন্ড $median_respend_minutes মিনিট।"
+  },
+
+  "BEHAVIORAL_DISTANCE:HIGH:requires_review": {
+    "narrative_en": "Behavioural distance: top recent transaction is $sigma_maxσ from this agent's own baseline (typical ৳$mean_amount ± ৳$std_amount, typical hour $typical_hour). Cold-start: $cold_start.",
+    "narrative_bn": "আচরণগত দূরত্ব: সাম্প্রতিক শীর্ষ লেনদেন এই এজেন্টের নিজস্ব বেসলাইন থেকে $sigma_maxσ দূরে (সাধারণ ৳$mean_amount ± ৳$std_amount, সাধারণ সময় $typical_hour)। কোল্ড-স্টার্ট: $cold_start।"
+  },
+  "BEHAVIORAL_DISTANCE:MEDIUM:monitor": {
+    "narrative_en": "Recent activity deviates from baseline — $sigma_maxσ from typical pattern (৳$mean_amount ± ৳$std_amount, hour $typical_hour). Cold-start: $cold_start.",
+    "narrative_bn": "সাম্প্রতিক কার্যক্রম বেসলাইন থেকে বিচ্যুত — সাধারণ ধরন থেকে $sigma_maxσ দূরে (৳$mean_amount ± ৳$std_amount, ঘন্টা $typical_hour)। কোল্ড-স্টার্ট: $cold_start।"
+  },
+
+  "MULTI_ACCOUNT_LINKAGE:HIGH:requires_review": {
+    "narrative_en": "Multi-account linkage signal: two accounts share $shared_cp counterparties (Jaccard $jaccard) and were co-active $co_activity times within 60s — likely same-device multi-accounting.",
+    "narrative_bn": "একাধিক অ্যাকাউন্ট সংযোগ সংকেত: দুটি অ্যাকাউন্ট $shared_cpটি প্রতিপক্ষ ভাগ করে (জ্যাকার্ড $jaccard) এবং ৬০ সেকেন্ডের মধ্যে $co_activity বার একসাথে সক্রিয় — সম্ভবত একই ডিভাইস থেকে একাধিক অ্যাকাউন্ট।"
+  },
+  "MULTI_ACCOUNT_LINKAGE:MEDIUM:verify": {
+    "narrative_en": "Two accounts show linkage signal: $shared_cp shared counterparties (Jaccard $jaccard), $co_activity co-activities in 60s window.",
+    "narrative_bn": "দুটি অ্যাকাউন্টে সংযোগ সংকেত: $shared_cpটি ভাগ করা প্রতিপক্ষ (জ্যাকার্ড $jaccard), ৬০ সেকেন্ডের উইন্ডোতে $co_activity বার একসাথে কার্যক্রম।"
+  },
+
+  "GRAPH_COMMUNITY:HIGH:requires_review": {
+    "narrative_en": "Graph-community signal ($subtype): account sits in a $community_size-node community, $internal_degree internal + $external_degree external edges (bridge $bridge_fraction).",
+    "narrative_bn": "গ্রাফ-কমিউনিটি সংকেত ($subtype): অ্যাকাউন্টটি $community_size-নোড কমিউনিটিতে আছে, $internal_degree অভ্যন্তরীণ + $external_degree বহিঃস্থ প্রান্ত (ব্রিজ $bridge_fraction)।"
+  },
+  "GRAPH_COMMUNITY:MEDIUM:monitor": {
+    "narrative_en": "Graph-community signal ($subtype): $community_size-node community, bridge fraction $bridge_fraction.",
+    "narrative_bn": "গ্রাফ-কমিউনিটি সংকেত ($subtype): $community_size-নোড কমিউনিটি, ব্রিজ অংশ $bridge_fraction।"
+  },
+  "GRAPH_COMMUNITY:MEDIUM:verify": {
+    "narrative_en": "Graph-community signal ($subtype): isolated large node in size-1 community with degree ≥ $internal_degree.",
+    "narrative_bn": "গ্রাফ-কমিউনিটি সংকেত ($subtype): ১-সদস্য কমিউনিটিতে বিচ্ছিন্ন বড় নোড, ডিগ্রি ≥ $internal_degree।"
+  },
+
+  "POST_FLAG_CHURN:HIGH:investigate": {
+    "narrative_en": "Post-flag churn: watched counterparty $watched_account shows $subtype pattern (activity drop $activity_drop_pct, recent max cash-out ৳$exit_amount_bdt) after alert $trigger_alert_id.",
+    "narrative_bn": "পতাকা-পরবর্তী চার্ন: পর্যবেক্ষিত প্রতিপক্ষ $watched_account-তে $subtype ধরন দেখা যাচ্ছে (কার্যকলাপ হ্রাস $activity_drop_pct, সাম্প্রতিক সর্বোচ্চ ক্যাশ-আউট ৳$exit_amount_bdt) সতর্কতা $trigger_alert_id-এর পরে।"
+  },
+  "POST_FLAG_CHURN:MEDIUM:monitor": {
+    "narrative_en": "Post-flag monitor: counterparty $watched_account activity change after alert $trigger_alert_id (drop $activity_drop_pct).",
+    "narrative_bn": "পতাকা-পরবর্তী পর্যবেক্ষণ: সতর্কতা $trigger_alert_id-এর পরে প্রতিপক্ষ $watched_account কার্যকলাপ পরিবর্তন (হ্রাস $activity_drop_pct)।"
   }
 }

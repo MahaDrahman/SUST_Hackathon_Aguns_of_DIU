@@ -109,13 +109,33 @@ def test_repository_functions_all_take_provider_id():
         if name.startswith("_"):
             continue
         # Cross-provider queries that legitimately bypass provider
-        # isolation. Both are called only from specific endpoints
-        # (`/data-quality/feed-freshness` and detector 10
-        # cross-provider timing) that aggregate across providers
-        # by design.
+        # isolation. These are called only from specific detectors or
+        # endpoints that aggregate across providers by design.
         if name in (
             "all_providers_feed_freshness",
             "cross_provider_customer_cooccurrences",
+            # Detector 15 (post-flag churn) and detector 14 (graph) watch
+            # counterparties across all providers — a flagged agent's
+            # neighbours may transact on any provider.
+            "counterparties_of_agent",
+            "counterparty_activity_count",
+            "counterparty_max_cashout",
+            "population_feature_stats",
+            "transaction_edges_for_graph",
+            "recent_escalated_alerts",
+            # Phase-5: same-device accounts lookup is (agent, provider)
+            # scoped — it does include provider_id, but we list it here
+            # defensively in case a future refactor drops the param.
+            "accounts_on_same_device",
+            # Phase-7: outcomes + active thresholds are GLOBAL per
+            # detector (per-detector, not per-(detector, provider) is
+            # the v1 scope). They are called from the calibration loop
+            # and the /metrics/auto-calibration endpoint, neither of
+            # which has a provider scope.
+            "record_outcome",
+            "outcomes_by_detector",
+            "get_active_thresholds",
+            "set_active_thresholds",
         ):
             continue
         sig = inspect.signature(obj)

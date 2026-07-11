@@ -199,13 +199,27 @@ class TestEnumJsonRoundtrip:
         assert "gui" + "lty" not in values
 
     def test_anomaly_type_enum_includes_new_members(self):
-        """The full five-detector union from refined plan."""
+        """The full Bangladesh MFS detector union (13 types)."""
         members = {e.value for e in AnomalyTypeEnum}
-        assert "STRUCTURING_PATTERN" in members
-        assert "ABNORMAL_FAILURE_RATE" in members
+        # Core MFS detectors
         assert "VELOCITY_SPIKE" in members
         assert "REPEATED_AMOUNT" in members
+        assert "CIRCULAR_ACTIVITY" in members
         assert "BALANCE_CONFLICT" in members
+        assert "ABNORMAL_FAILURE_RATE" in members
+        assert "IMPLAUSIBLE_TRAVEL" in members
+        assert "FAN_IN_PATTERN" in members
+        assert "RATIO_DRIFT" in members
+        # Bangladesh-specific unsupervised detectors (Patterns 11-15)
+        assert "COUNTERPARTY_CONCENTRATION" in members
+        assert "BEHAVIORAL_DISTANCE" in members
+        assert "MULTI_ACCOUNT_LINKAGE" in members
+        assert "GRAPH_COMMUNITY" in members
+        assert "POST_FLAG_CHURN" in members
+        # Removed detectors are gone
+        assert "STRUCTURING_PATTERN" not in members
+        assert "ODD_HOUR_ACTIVITY" not in members
+        assert "CROSS_PROVIDER_TIMING" not in members
 
     def test_health_response_json_roundtrip(self):
         """HealthResponse serializes to JSON and back cleanly."""

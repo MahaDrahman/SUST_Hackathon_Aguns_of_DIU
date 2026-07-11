@@ -11,7 +11,7 @@ asserting no rows come back.
 """
 
 from datetime import datetime
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from models.enums import ProviderEnum
 
@@ -485,3 +485,714 @@ def cross_provider_customer_cooccurrences(
                 }
             )
     return cooccurrences
+
+
+# -----------------------------
+# Detector 11 — Counterparty concentration
+# -----------------------------
+
+
+def outgoing_amounts_by_account(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    since: datetime,
+) -> Dict[str, List[float]]:
+    """Per-account outgoing transaction amounts in the trailing window.
+
+    Used by Detector 11 to compute the per-agent Gini coefficient of
+    outgoing amounts. Returns ``{account_hash: [amount, amount, ...]}``.
+    """
+    cur = conn.execute(
+        """
+        SELECT account_hash, amount
+        FROM transactions
+        WHERE agent_id = ?
+          AND provider_id = ?
+          AND type = 'cash_out'
+          AND status = 'success'
+          AND ts >= ?
+        ORDER BY account_hash, ts ASC
+        """,
+        (agent_id, provider_id.value, since),
+    )
+    out: Dict[str, List[float]] = {}
+    for r in cur.fetchall():
+        out.setdefault(r["account_hash"], []).append(float(r["amount"]))
+    return out
+
+
+def cash_in_out_by_counterparty(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    since: datetime,
+) -> Dict[str, Dict[str, float]]:
+    """Per-counterparty (cash_in_volume, cash_out_volume) totals.
+
+    Used by Detector 11 to compute reciprocity ratios. Counterparty is
+    proxied by ``account_hash`` for cash_out rows and by ``sender_id``
+    for cash_in rows; we union them under a single key.
+
+    Returns ``{counterparty: {'cash_in': float, 'cash_out': float}}``.
+    """
+    cur = conn.execute(
+        """
+        SELECT account_hash, sender_id, type, amount
+        FROM transactions
+        WHERE agent_id = ?
+          AND provider_id = ?
+          AND status = 'success'
+          AND ts >= ?
+        """,
+        (agent_id, provider_id.value, since),
+    )
+    out: Dict[str, Dict[str, float]] = {}
+    for r in cur.fetchall():
+        if r["type"] == "cash_out" and r["account_hash"]:
+            cp = r["account_hash"]
+            out.setdefault(cp, {"cash_in": 0.0, "cash_out": 0.0})["cash_out"] += float(
+                r["amount"]
+            )
+        elif r["type"] == "cash_in" and r["sender_id"]:
+            cp = r["sender_id"]
+            out.setdefault(cp, {"cash_in": 0.0, "cash_out": 0.0})["cash_in"] += float(
+                r["amount"]
+            )
+    return out
+
+
+def transactions_for_respend(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    since: datetime,
+) -> List[Dict]:
+    """Returns all (cash_in, cash_out) rows in the window, time-ordered,
+    so the detector can compute time-to-respend for each cash_in → next
+    cash_out pair on the same account.
+    """
+    cur = conn.execute(
+        """
+        SELECT tx_id, account_hash, sender_id, type, amount, ts
+        FROM transactions
+        WHERE agent_id = ?
+          AND provider_id = ?
+          AND status = 'success'
+          AND ts >= ?
+        ORDER BY account_hash, ts ASC
+        """,
+        (agent_id, provider_id.value, since),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
+# -----------------------------
+# Detector 12 — Behavioral distance
+# -----------------------------
+
+
+def behavioral_baseline(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    as_of_date: str,
+) -> Optional[Dict]:
+    """Pull the cached feature vector for (agent, provider, as_of_date)
+    from the ``behavioral_features`` cache. Returns None when no cached
+    entry exists — caller falls back to population stats.
+    """
+    cur = conn.execute(
+        """
+        SELECT mean_amount, std_amount, mean_hour, std_hour,
+               weekday_mix, counterparty_concentration, sample_size, computed_at
+        FROM behavioral_features
+        WHERE agent_id = ? AND provider_id = ? AND as_of_date = ?
+        """,
+        (agent_id, provider_id.value, as_of_date),
+    )
+    row = cur.fetchone()
+    return None if row is None else dict(row)
+
+
+def upsert_behavioral_baseline(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    as_of_date: str,
+    mean_amount: float,
+    std_amount: float,
+    mean_hour: float,
+    std_hour: float,
+    weekday_mix_json: str,
+    counterparty_concentration: float,
+    sample_size: int,
+    computed_at: str,
+) -> None:
+    """Idempotent insert-or-replace into the behavioural cache.
+    Callers should wrap in a transaction if computing multiple entities.
+    """
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO behavioral_features
+            (agent_id, provider_id, as_of_date, mean_amount, std_amount,
+             mean_hour, std_hour, weekday_mix, counterparty_concentration,
+             sample_size, computed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            agent_id,
+            provider_id.value,
+            as_of_date,
+            mean_amount,
+            std_amount,
+            mean_hour,
+            std_hour,
+            weekday_mix_json,
+            counterparty_concentration,
+            sample_size,
+            computed_at,
+        ),
+    )
+
+
+def population_feature_stats(
+    conn,
+    provider_id: ProviderEnum,
+) -> Dict[str, float]:
+    """Cross-agent population statistics used as the cold-start baseline
+    when an entity has fewer than 30 days of history. Returns a dict
+    with mean/std for amount and hour-of-day.
+    """
+    cur = conn.execute(
+        """
+        SELECT
+            COALESCE(AVG(amount), 0.0)            AS mean_amount,
+            COALESCE(AVG(amount * amount)
+                     - AVG(amount) * AVG(amount), 0.0) AS var_amount,
+            COALESCE(AVG(CAST(strftime('%H', ts) AS INTEGER)
+                         + CAST(strftime('%M', ts) AS INTEGER) / 60.0), 0.0)
+                                                 AS mean_hour
+        FROM transactions
+        WHERE provider_id = ?
+          AND status = 'success'
+          AND ts >= datetime('now', '-30 days')
+        """,
+        (provider_id.value,),
+    )
+    row = cur.fetchone()
+    if row is None:
+        return {
+            "mean_amount": 0.0,
+            "std_amount": 1.0,
+            "mean_hour": 12.0,
+            "std_hour": 6.0,
+        }
+    var = float(row["var_amount"] or 0.0)
+    return {
+        "mean_amount": float(row["mean_amount"] or 0.0),
+        "std_amount": (var ** 0.5) or 1.0,
+        "mean_hour": float(row["mean_hour"] or 12.0),
+        "std_hour": 6.0,  # population hour-of-day doesn't have a meaningful variance from one query
+    }
+
+
+# -----------------------------
+# Detector 13 — Multi-account linkage
+# -----------------------------
+
+
+def distinct_accounts_for_agent(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    since: datetime,
+) -> List[str]:
+    """Distinct account_hash values seen for this (agent, provider) in
+    the trailing window. Used to enumerate the candidate pairs for
+    Detector 13.
+    """
+    cur = conn.execute(
+        """
+        SELECT DISTINCT account_hash
+        FROM transactions
+        WHERE agent_id = ?
+          AND provider_id = ?
+          AND ts >= ?
+          AND account_hash IS NOT NULL
+        """,
+        (agent_id, provider_id.value, since),
+    )
+    return [r["account_hash"] for r in cur.fetchall()]
+
+
+def counterparties_by_account(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    since: datetime,
+) -> Dict[str, set]:
+    """Per-account counterparty sets in the trailing window. We treat
+    each account's outgoing counterparty as the receiver — proxied by
+    the ``receiver_id`` column when populated, falling back to
+    ``sender_id`` for cash-in rows (which represent who paid this
+    account).
+    """
+    cur = conn.execute(
+        """
+        SELECT account_hash, sender_id, receiver_id, type
+        FROM transactions
+        WHERE agent_id = ?
+          AND provider_id = ?
+          AND ts >= ?
+        """,
+        (agent_id, provider_id.value, since),
+    )
+    out: Dict[str, set] = {}
+    for r in cur.fetchall():
+        ah = r["account_hash"]
+        if not ah:
+            continue
+        out.setdefault(ah, set())
+        if r["type"] == "cash_out" and r["receiver_id"]:
+            out[ah].add(r["receiver_id"])
+        elif r["type"] == "cash_in" and r["sender_id"]:
+            out[ah].add(r["sender_id"])
+    return out
+
+
+def co_activity_pairs(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    since: datetime,
+    window_seconds: int = 60,
+) -> Dict[Tuple[str, str], int]:
+    """For each pair of accounts on the same agent's books, count how
+    often they were active within ``window_seconds`` of each other in
+    the trailing window. Used by Detector 13 as the temporal co-activity
+    linkage signal (proxy for same-device multi-accounting).
+    """
+    cur = conn.execute(
+        """
+        SELECT account_hash, ts
+        FROM transactions
+        WHERE agent_id = ?
+          AND provider_id = ?
+          AND ts >= ?
+          AND account_hash IS NOT NULL
+        ORDER BY ts ASC
+        """,
+        (agent_id, provider_id.value, since),
+    )
+    by_account: Dict[str, List[datetime]] = {}
+    for r in cur.fetchall():
+        try:
+            t = datetime.fromisoformat(r["ts"])
+        except (TypeError, ValueError):
+            continue
+        by_account.setdefault(r["account_hash"], []).append(t)
+    pairs: Dict[Tuple[str, str], int] = {}
+    accounts = list(by_account.keys())
+    for i in range(len(accounts)):
+        for j in range(i + 1, len(accounts)):
+            a, b = accounts[i], accounts[j]
+            ta, tb = by_account[a], by_account[b]
+            count = 0
+            # Two-pointer sweep: count events on a that are within
+            # window_seconds of some event on b.
+            j_idx = 0
+            for ai in ta:
+                while j_idx < len(tb) and tb[j_idx] < ai:
+                    j_idx += 1
+                if j_idx < len(tb) and (tb[j_idx] - ai).total_seconds() <= window_seconds:
+                    count += 1
+                # also check the previous b-event
+                if j_idx > 0 and (ai - tb[j_idx - 1]).total_seconds() <= window_seconds:
+                    count += 1
+            if count > 0:
+                pairs[(a, b)] = count
+    return pairs
+
+
+def accounts_on_same_device(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    since: datetime,
+) -> Dict[str, List[str]]:
+    """For each ``device_hash`` seen on this (agent, provider) in the
+    trailing window, return the list of ``account_hash`` values that
+    transacted from that device.
+
+    Used by Detector 13 (MULTI_ACCOUNT_LINKAGE) as the explicit
+    device-match evidence. If two accounts share a single non-null
+    ``device_hash`` it's the strongest possible signal of multi-accounting.
+
+    Keys are device_hash values; values are distinct account_hash
+    lists. Empty / NULL device_hash is omitted (those are proxy-fallback
+    rows that all share the same deterministic hash anyway).
+    """
+    cur = conn.execute(
+        """
+        SELECT device_hash, account_hash
+        FROM transactions
+        WHERE agent_id = ?
+          AND provider_id = ?
+          AND ts >= ?
+          AND device_hash IS NOT NULL
+        """,
+        (agent_id, provider_id.value, since),
+    )
+    out: Dict[str, List[str]] = {}
+    for r in cur.fetchall():
+        dh = r["device_hash"]
+        ah = r["account_hash"]
+        if not dh or not ah:
+            continue
+        out.setdefault(dh, [])
+        if ah not in out[dh]:
+            out[dh].append(ah)
+    # Only keep entries with >= 2 distinct accounts — singletons aren't
+    # evidence of multi-accounting.
+    return {dh: ahs for dh, ahs in out.items() if len(ahs) >= 2}
+
+
+# -----------------------------
+# Detector 14 — Graph community
+# -----------------------------
+
+
+def transaction_edges_for_graph(
+    conn,
+    since: datetime,
+    agent_ids: Optional[List[str]] = None,
+) -> List[Dict]:
+    """Returns edges (source, target, weight) for the fraud-network
+    graph. Nodes are (agent_id, account_hash) tuples; edges connect
+    cash_in/cash_out flows where sender_id / receiver_id / account_hash
+    are populated. Weight = number of transactions between the pair in
+    the window.
+
+    When ``agent_ids`` is given, only edges touching those agents are
+    returned (used to scope per-request). Otherwise all edges are
+    returned (used when computing global communities for the cross-agent
+    network).
+    """
+    if agent_ids:
+        placeholders = ",".join("?" for _ in agent_ids)
+        cur = conn.execute(
+            f"""
+            SELECT agent_id, account_hash, sender_id, receiver_id, COUNT(*) AS cnt
+            FROM transactions
+            WHERE ts >= ?
+              AND agent_id IN ({placeholders})
+            GROUP BY agent_id, account_hash, sender_id, receiver_id
+            """,
+            [since, *agent_ids],
+        )
+    else:
+        cur = conn.execute(
+            """
+            SELECT agent_id, account_hash, sender_id, receiver_id, COUNT(*) AS cnt
+            FROM transactions
+            WHERE ts >= ?
+            GROUP BY agent_id, account_hash, sender_id, receiver_id
+            """,
+            (since,),
+        )
+    return [dict(r) for r in cur.fetchall()]
+
+
+# -----------------------------
+# Detector 15 — Post-flag churn
+# -----------------------------
+
+
+def recent_escalated_alerts(
+    conn,
+    since: datetime,
+) -> List[Dict]:
+    """AI-driven alerts escalated in the trailing window. We look at the
+    ``alerts`` table directly (the same one the AI service writes to in
+    ``alerts`` rows for some signals). Filter to those with
+    ``severity IN ('high', 'critical')`` and a non-null ``agent_id``.
+    """
+    cur = conn.execute(
+        """
+        SELECT alert_id, agent_id, provider_id, type, severity, ts
+        FROM alerts
+        WHERE ts >= ?
+          AND severity IN ('HIGH', 'CRITICAL')
+          AND type IN (
+              'VELOCITY_SPIKE', 'REPEATED_AMOUNT', 'STRUCTURING_PATTERN',
+              'CIRCULAR_ACTIVITY', 'BALANCE_CONFLICT', 'ODD_HOUR_ACTIVITY',
+              'IMPLAUSIBLE_TRAVEL', 'ABNORMAL_FAILURE_RATE', 'FAN_IN_PATTERN',
+              'RATIO_DRIFT', 'CROSS_PROVIDER_TIMING',
+              'COUNTERPARTY_CONCENTRATION', 'BEHAVIORAL_DISTANCE',
+              'MULTI_ACCOUNT_LINKAGE', 'GRAPH_COMMUNITY', 'POST_FLAG_CHURN'
+          )
+        """,
+        (since,),
+    )
+    return [dict(r) for r in cur.fetchall()]
+
+
+def counterparties_of_agent(
+    conn,
+    agent_id: str,
+    since: datetime,
+) -> set:
+    """First-degree counterparties of an agent — used to compute the
+    watched set after a flag. Counterparty is proxied by account_hash
+    (outgoing) and sender_id (incoming).
+    """
+    cur = conn.execute(
+        """
+        SELECT DISTINCT account_hash, sender_id
+        FROM transactions
+        WHERE agent_id = ?
+          AND ts >= ?
+        """,
+        (agent_id, since),
+    )
+    out: set = set()
+    for r in cur.fetchall():
+        if r["account_hash"]:
+            out.add(r["account_hash"])
+        if r["sender_id"]:
+            out.add(r["sender_id"])
+    return out
+
+
+def counterparty_activity_count(
+    conn,
+    counterparty: str,
+    since: datetime,
+) -> int:
+    """Count of transactions touching a counterparty (as account_hash or
+    sender_id) in the trailing window. Used for churn signal.
+    """
+    cur = conn.execute(
+        """
+        SELECT COUNT(*) AS cnt
+        FROM transactions
+        WHERE (account_hash = ? OR sender_id = ?)
+          AND ts >= ?
+        """,
+        (counterparty, counterparty, since),
+    )
+    row = cur.fetchone()
+    return int(row["cnt"]) if row else 0
+
+
+def counterparty_max_cashout(
+    conn,
+    counterparty: str,
+    since: datetime,
+    until: Optional[datetime] = None,
+) -> float:
+    """Max cash_out amount for a counterparty in the trailing window.
+    Used for the "exit cash-out" subtype. When ``until`` is given, the
+    window is half-open ``[since, until)`` — useful for computing the
+    pre-flag baseline max separate from the post-flag recent max.
+    """
+    if until is None:
+        cur = conn.execute(
+            """
+            SELECT COALESCE(MAX(amount), 0.0) AS m
+            FROM transactions
+            WHERE (account_hash = ? OR sender_id = ?)
+              AND type = 'cash_out'
+              AND status = 'success'
+              AND ts >= ?
+            """,
+            (counterparty, counterparty, since),
+        )
+    else:
+        cur = conn.execute(
+            """
+            SELECT COALESCE(MAX(amount), 0.0) AS m
+            FROM transactions
+            WHERE (account_hash = ? OR sender_id = ?)
+              AND type = 'cash_out'
+              AND status = 'success'
+              AND ts >= ?
+              AND ts < ?
+            """,
+            (counterparty, counterparty, since, until),
+        )
+    row = cur.fetchone()
+    return float(row["m"]) if row else 0.0
+
+
+# -----------------------------
+# Detector 1 / 2 — VOLATILE-regime auto-tuning
+# -----------------------------
+
+
+def latest_regime_for_agent(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+) -> str:
+    """Most recent regime logged for this (agent, provider). Returns
+    ``"NORMAL"`` when the table has no rows for that pair — the safe
+    default that preserves historical detector behaviour.
+
+    Used by detect_velocity and detect_repeated_amounts to widen
+    thresholds by 1.5× when the forecaster reports RegimeEnum.VOLATILE.
+    """
+    cur = conn.execute(
+        """
+        SELECT regime FROM regime_log
+        WHERE agent_id = ? AND provider_id = ?
+        ORDER BY computed_at DESC
+        LIMIT 1
+        """,
+        (agent_id, provider_id.value),
+    )
+    row = cur.fetchone()
+    return row["regime"] if row else "NORMAL"
+
+
+def record_regime(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    regime: str,
+    computed_at: str,
+) -> None:
+    """Insert one row into ``regime_log``. Idempotent on duplicate
+    (agent, provider, computed_at) — handlers that re-run forecasts in
+    the same minute will not flood the table."""
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO regime_log
+          (agent_id, provider_id, regime, computed_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (agent_id, provider_id.value, regime, computed_at),
+    )
+
+
+# -----------------------------
+# Phase-7: anomaly outcomes + adaptive thresholds
+# -----------------------------
+
+
+def record_outcome(
+    conn,
+    anomaly_id: str,
+    outcome: str,
+    decided_by: Optional[str] = None,
+    decided_at: Optional[str] = None,
+    agent_id: Optional[str] = None,
+    provider_id: Optional[str] = None,
+    ai_type: Optional[str] = None,
+    ai_score: Optional[float] = None,
+    ai_version: Optional[str] = None,
+) -> None:
+    """Insert (or replace, since the same anomaly_id is the natural key)
+    one row into ``anomaly_outcomes``. ``outcome`` must be one of
+    ``confirmed`` | ``false_positive`` | ``inconclusive`` (the CHECK
+    constraint enforces this). The trailing meta-dict columns are
+    optional — callers may fill them in if they have the original
+    anomaly object in hand, otherwise they stay NULL."""
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO anomaly_outcomes
+          (anomaly_id, outcome, decided_by, decided_at,
+           agent_id, provider_id, ai_type, ai_score, ai_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            anomaly_id,
+            outcome,
+            decided_by,
+            decided_at,
+            agent_id,
+            provider_id,
+            ai_type,
+            ai_score,
+            ai_version,
+        ),
+    )
+    # SQLite default isolation requires an explicit commit for the row
+    # to be visible to other connections; without this, a separate
+    # sqlite3.connect() opened by tests wouldn't see the just-inserted
+    # row. The router reads total_outcomes_30d in the same connection
+    # so it sees it regardless, but we keep the behavior symmetric.
+    conn.commit()
+
+
+def outcomes_by_detector(
+    conn,
+    lookback_days: int = 30,
+) -> Dict[str, Dict[str, int]]:
+    """Aggregate outcomes from the trailing ``lookback_days`` days grouped
+    by ``ai_type``. Returns a dict keyed by detector name; each value is
+    ``{"confirmed": int, "false_positive": int, "inconclusive": int,
+    "total": int}``. Detectors with zero outcomes are *absent* from the
+    result — callers should treat missing keys as "no data, no movement"
+    rather than 0/0 (which would NaN the precision)."""
+    cur = conn.execute(
+        f"""
+        SELECT ai_type, outcome, COUNT(*) AS n
+          FROM anomaly_outcomes
+         WHERE decided_at >= datetime('now', ?)
+        GROUP BY ai_type, outcome
+        """,
+        (f"-{lookback_days} days",),
+    )
+    out: Dict[str, Dict[str, int]] = {}
+    for row in cur.fetchall():
+        d = out.setdefault(row["ai_type"], {"total": 0,
+                                            "confirmed": 0,
+                                            "false_positive": 0,
+                                            "inconclusive": 0})
+        out_key = row["outcome"]
+        if out_key not in d:
+            continue
+        d[out_key] = int(row["n"])
+        d["total"] += int(row["n"])
+    return out
+
+
+def get_active_thresholds(conn) -> Dict[str, float]:
+    """Read the per-detector multiplier map. Empty dict when the table is
+    empty — every detector then uses its baseline constant."""
+    cur = conn.execute("SELECT detector_name, multiplier FROM active_thresholds")
+    return {row["detector_name"]: float(row["multiplier"]) for row in cur.fetchall()}
+
+
+def set_active_thresholds(
+    conn,
+    thresholds: Dict[str, float],
+    sample_size_by_detector: Dict[str, int],
+    computed_at: str,
+) -> None:
+    """Idempotent write of the per-detector multiplier map. ``thresholds``
+    is ``{detector: multiplier}``; missing detectors are *not* removed
+    (a detector with no outcomes this cycle retains its previous
+    multiplier). Values are written raw — callers should clamp."""
+    rows = [
+        (
+            det,
+            float(mult),
+            int(sample_size_by_detector.get(det, 0)),
+            computed_at,
+        )
+        for det, mult in thresholds.items()
+    ]
+    if not rows:
+        return
+    conn.executemany(
+        """
+        INSERT OR REPLACE INTO active_thresholds
+          (detector_name, multiplier, sample_size, computed_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        rows,
+    )
+    conn.commit()

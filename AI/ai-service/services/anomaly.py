@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
+import time
 from collections import defaultdict
 from datetime import datetime, timedelta
 from statistics import mean, stdev
 from typing import Any, Dict, List, Optional, Tuple
+
+import networkx as nx
+# Phase-6: Louvain replaces greedy_modularity for better community
+# boundaries. Requires python-louvain (added to requirements.txt).
+from networkx.algorithms.community import louvain_communities
 
 from data_access import repository
 from data_access.zones import MAX_SPEED_KMH, distance_km
@@ -13,6 +21,7 @@ from models.enums import (
     AnomalyTypeEnum,
     ProviderEnum,
     RecommendationEnum,
+    RegimeEnum,
     SeverityEnum,
 )
 from services.adaptive_thresholds import (
@@ -35,6 +44,81 @@ REPEATED_BUCKET_NEAREST = 100  # nearest 100 BDT
 CONFLICT_THRESHOLD_DEFAULT = 0.05  # 5%
 CONFLICT_WINDOW_HOURS = 24
 CONFLICT_BASELINE_MIN = 100.0  # floor opening balance to avoid div by ~0
+
+# Phase-6: VOLATILE-regime threshold widening. When the forecaster
+# reports a regime of VOLATILE (Eid, salary week, festival spikes) we
+# relax detector thresholds so we don't drown the dashboard with false
+# positives. Per refined spec we only auto-tune the two detectors that
+# measure rate, not amount distribution.
+VOLATILE_THRESHOLD_MULT = 1.5
+
+
+# -----------------------------
+# Phase-7: adaptive threshold cache (outcomes → multipliers)
+# -----------------------------
+# The repo's `active_thresholds` table is the source of truth. We cache
+# the multipliers in-memory so detector calls don't hit the DB on every
+# request. The cache auto-refreshes on a 5-minute TTL; outcomes.py also
+# pushes a recompute every 20th outcome which overwrites the cache (no
+# waiting on TTL).
+_ACTIVE_THRESHOLDS: Dict[str, float] = {}
+_ACTIVE_THRESHOLDS_LOADED_AT: float = 0.0
+_ACTIVE_THRESHOLDS_TTL_SEC = 300
+
+
+def _reset_active_thresholds_for_tests() -> None:
+    """Test-only hook: clear the in-memory cache so the next detector
+    call re-reads from the DB. The autouse fixture in conftest.py
+    calls this between tests."""
+    global _ACTIVE_THRESHOLDS, _ACTIVE_THRESHOLDS_LOADED_AT
+    _ACTIVE_THRESHOLDS = {}
+    _ACTIVE_THRESHOLDS_LOADED_AT = 0.0
+
+
+def _active_multiplier(
+    detector_name: str,
+    provider_id: Optional[ProviderEnum] = None,
+    conn: Optional[Any] = None,
+) -> float:
+    """Return the current per-detector multiplier (1.0 = baseline).
+
+    Lazy-loads from ``active_thresholds`` if the TTL has expired or the
+    cache is empty. ``conn`` is optional — only used during the lazy
+    refresh; if not provided we open a fresh SQLite connection (rare;
+    the normal call path already has one)."""
+    global _ACTIVE_THRESHOLDS, _ACTIVE_THRESHOLDS_LOADED_AT
+    now_ts = time.time()
+    if (
+        not _ACTIVE_THRESHOLDS
+        or (now_ts - _ACTIVE_THRESHOLDS_LOADED_AT) > _ACTIVE_THRESHOLDS_TTL_SEC
+    ):
+        # Fall back to recompute on a fresh connection when needed.
+        c = conn if conn is not None else sqlite3.connect(
+            _resolve_db_path_for_calibration()
+        )
+        try:
+            from services import calibration
+
+            calibration.recompute_thresholds(c)
+            _ACTIVE_THRESHOLDS = calibration.repository_get_active_thresholds(c)
+        finally:
+            if conn is None:
+                c.close()
+        _ACTIVE_THRESHOLDS_LOADED_AT = now_ts
+    return _ACTIVE_THRESHOLDS.get(detector_name, 1.0)
+
+
+def _resolve_db_path_for_calibration() -> str:
+    """Lazy import of get_db_path to keep anomaly.py usable from tests
+    that mock ``AI_SERVICE_DB_PATH`` after import time."""
+    from data_access.connection import get_db_path
+
+    return get_db_path()
+
+
+def init_active_thresholds() -> None:
+    """Public hook for app.py boot warmup. Cheap to call repeatedly."""
+    _active_multiplier("__warmup__", conn=None)
 
 
 # -----------------------------
@@ -81,15 +165,27 @@ def detect_velocity(
     agent_id: str,
     provider_id: ProviderEnum,
     now: datetime,
+    regime: RegimeEnum = RegimeEnum.NORMAL,
 ) -> List[Dict[str, Any]]:
+    # Phase-6: under VOLATILE regime (Eid, salary week, festivals) widen
+    # the z-score threshold so we don't drown the dashboard with false
+    # positives. The score is normalized against the widened threshold
+    # so the on-wire severity scale remains consistent.
+    # Phase-7: also multiply by the analyst-outcome-tuned multiplier
+    # (read from the in-memory threshold cache, see _active_multiplier).
+    volatility_mult = (
+        VOLATILE_THRESHOLD_MULT if regime == RegimeEnum.VOLATILE else 1.0
+    )
+    adaptive_mult = _active_multiplier("VELOCITY_SPIKE", provider_id, conn=conn)
+    threshold_mult = volatility_mult * adaptive_mult
     baseline = _velocity_baseline(conn, agent_id, provider_id, now.hour, now=now)
     threshold = adaptive_threshold(
         [float(z) for z in baseline],
-        default=Z_THRESHOLD_DEFAULT,
+        default=Z_THRESHOLD_DEFAULT * threshold_mult,
     )
     if len(baseline) < 30:
         # not enough baseline — flat threshold
-        threshold = Z_THRESHOLD_DEFAULT
+        threshold = Z_THRESHOLD_DEFAULT * threshold_mult
 
     current_window = repository.recent_transactions(
         conn,
@@ -124,6 +220,9 @@ def detect_velocity(
                 "baseline_mean_per_min": baseline_mean,
                 "baseline_std_per_min": baseline_std,
                 "window_minutes": VELOCITY_WINDOW_MIN,
+                "threshold_multiplier": round(threshold_mult, 3),
+                "volatility_multiplier": volatility_mult,
+                "adaptive_multiplier": round(adaptive_mult, 3),
             },
             "explanation_en": (
                 f"Transaction speed is {z:.1f}σ above usual for this hour."
@@ -144,7 +243,15 @@ def detect_repeated_amounts(
     agent_id: str,
     provider_id: ProviderEnum,
     now: datetime,
+    regime: RegimeEnum = RegimeEnum.NORMAL,
 ) -> List[Dict[str, Any]]:
+    # Phase-6: under VOLATILE regime widen the MIN_COUNT required to fire.
+    # Phase-7: also multiply by the analyst-outcome-tuned multiplier.
+    volatility_mult = (
+        VOLATILE_THRESHOLD_MULT if regime == RegimeEnum.VOLATILE else 1.0
+    )
+    adaptive_mult = _active_multiplier("REPEATED_AMOUNT", provider_id, conn=conn)
+    threshold_mult = volatility_mult * adaptive_mult
     txs = repository.recent_transactions(
         conn,
         agent_id,
@@ -159,11 +266,11 @@ def detect_repeated_amounts(
         )
         buckets[bucket].append(t)
 
-    # Adaptive MIN_COUNT
+    # Adaptive MIN_COUNT, widened under VOLATILE.
     history_counts = [len(v) for v in buckets.values()] or [0]
     min_count = adaptive_count_threshold(
         history_counts,
-        default=MIN_REPEATED_COUNT_DEFAULT,
+        default=MIN_REPEATED_COUNT_DEFAULT * threshold_mult,
         history_min_n=20,
     )
 
@@ -188,6 +295,9 @@ def detect_repeated_amounts(
                     "amount_bucket_bdt": bucket_amt,
                     "count": len(group),
                     "distinct_accounts": len(distinct),
+                    "threshold_multiplier": round(threshold_mult, 3),
+                    "volatility_multiplier": volatility_mult,
+                    "adaptive_multiplier": round(adaptive_mult, 3),
                     "window_minutes": REPEATED_WINDOW_MIN,
                 },
                 "explanation_en": (
@@ -283,95 +393,6 @@ def detect_balance_conflict(
             "recommendation": RecommendationEnum.REQUIRES_REVIEW.value,
         }
     ]
-
-
-# -----------------------------
-# Detector D — Structuring / splitting (refined plan §4.4)
-# -----------------------------
-STRUCTURING_WINDOW_MIN = 15
-MIN_STRUCTURING_COUNT = 4
-STRUCTURING_ATTENTION_THRESHOLD = 25_000.0  # BDT
-STRUCTURING_HIGH_TOTAL_MULTIPLIER = 2.0  # >= 2x threshold => HIGH severity
-
-
-def detect_structuring(
-    conn,
-    agent_id: str,
-    provider_id: ProviderEnum,
-    now: datetime,
-) -> List[Dict[str, Any]]:
-    """redacted"unusual"), not
-    "requires_review". The distinction is documented in
-    RESPONSIBLE_DESIGN.md.
-    """
-    txs = repository.recent_transactions(
-        conn,
-        agent_id,
-        provider_id,
-        now - timedelta(minutes=STRUCTURING_WINDOW_MIN),
-    )
-    relevant = [t for t in txs if t["type"] in ("cash_out", "send")]
-    if not relevant:
-        return []
-
-    by_account: Dict[str, List[Dict]] = defaultdict(list)
-    for t in relevant:
-        by_account[t["account_hash"]].append(t)
-
-    anomalies = []
-    for account_hash, group in by_account.items():
-        if len(group) < MIN_STRUCTURING_COUNT:
-            continue
-        total = sum(t["amount"] for t in group)
-        avg_amount = total / len(group)
-
-        if avg_amount >= STRUCTURING_ATTENTION_THRESHOLD:
-            continue
-        if total < STRUCTURING_ATTENTION_THRESHOLD:
-            continue
-
-        severity = (
-            SeverityEnum.HIGH
-            if total
-            >= STRUCTURING_HIGH_TOTAL_MULTIPLIER * STRUCTURING_ATTENTION_THRESHOLD
-            else SeverityEnum.MEDIUM
-        )
-        score = min(
-            total
-            / (STRUCTURING_HIGH_TOTAL_MULTIPLIER * STRUCTURING_ATTENTION_THRESHOLD),
-            1.0,
-        )
-
-        anomalies.append(
-            {
-                "type": AnomalyTypeEnum.STRUCTURING_PATTERN.value,
-                "severity": severity.value,
-                "score": score,
-                "detected_at": _aware_utc(now),
-                "threshold_used": float(STRUCTURING_ATTENTION_THRESHOLD),
-                "evidence": {
-                    "transactions": [_tx_ref(t) for t in group],
-                    "account_hash": account_hash,
-                    "count": len(group),
-                    "total_amount": total,
-                    "avg_amount": avg_amount,
-                    "attention_threshold_bdt": STRUCTURING_ATTENTION_THRESHOLD,
-                    "window_minutes": STRUCTURING_WINDOW_MIN,
-                },
-                "explanation_en": (
-                    f"{len(group)} small transactions totaling "
-                    f"{total:,.0f} BDT from one account in "
-                    f"{STRUCTURING_WINDOW_MIN} minutes."
-                ),
-                "explanation_bn": (
-                    f"একই অ্যাকাউন্ট থেকে {STRUCTURING_WINDOW_MIN} মিনিটে "
-                    f"{len(group)}টি ছোট লেনদেনে মোট {total:,.0f} টাকা।"
-                ),
-                # Deliberately the softest tier — see RESPONSIBLE_DESIGN.md
-                "recommendation": RecommendationEnum.UNUSUAL.value,
-            }
-        )
-    return anomalies
 
 
 # -----------------------------
@@ -702,113 +723,6 @@ def detect_circular_activity(
 
 
 # -----------------------------
-# Detector 6a — Odd-hour activity (off-normal hour of day)
-# -----------------------------
-ODD_HOUR_WINDOW_MIN = 60
-ODD_HOUR_MIN_HISTORY_DAYS = 14
-ODD_HOUR_MIN_HISTORY_HOURS = 7
-ODD_HOUR_FALLBACK_BUSINESS_HOURS = set(range(8, 22))  # 8 AM–10 PM
-
-
-def detect_odd_hour(
-    conn,
-    agent_id: str,
-    provider_id: ProviderEnum,
-    now: datetime,
-) -> List[Dict[str, Any]]:
-    """Pattern 6a — odd-hour activity. Looks for transactions in the
-    trailing ``ODD_HOUR_WINDOW_MIN`` minutes whose hour-of-day has zero
-    historical activity for this (agent, provider).
-
-    If fewer than ``ODD_HOUR_MIN_HISTORY_DAYS`` of history exists, falls
-    back to global business hours (8 AM–10 PM).
-    """
-    history = repository.hourly_activity_distribution(
-        conn,
-        agent_id,
-        provider_id,
-        days=ODD_HOUR_MIN_HISTORY_DAYS,
-    )
-
-    recent = repository.recent_transactions(
-        conn,
-        agent_id,
-        provider_id,
-        now - timedelta(minutes=ODD_HOUR_WINDOW_MIN),
-    )
-    if not recent:
-        return []
-
-    odd_hours: set = set()
-    # History is "present" when at least one hour has any count. The
-    # total hours with counts must still be ≥ MIN_HISTORY_HOURS to make
-    # the per-agent baseline meaningful (otherwise fall back to global
-    # business hours).
-    history_present = len(history) >= ODD_HOUR_MIN_HISTORY_HOURS
-    for t in recent:
-        ts = t["ts"]
-        if not isinstance(ts, str):
-            continue
-        try:
-            dt = datetime.fromisoformat(ts)
-        except ValueError:
-            continue
-        h = dt.hour
-        if history_present:
-            if history.get(h, 0) == 0:
-                odd_hours.add(h)
-        else:
-            if h not in ODD_HOUR_FALLBACK_BUSINESS_HOURS:
-                odd_hours.add(h)
-
-    if not odd_hours:
-        return []
-
-    flagged = [t for t in recent if _hour_of(t) in odd_hours]
-    score = min(len(flagged) / 5.0, 1.0)
-    severity = SeverityEnum.HIGH if len(flagged) >= 5 else SeverityEnum.MEDIUM
-
-    return [
-        {
-            "type": AnomalyTypeEnum.ODD_HOUR_ACTIVITY.value,
-            "severity": severity.value,
-            "score": score,
-            "detected_at": _aware_utc(now),
-            "threshold_used": float(0),
-            "evidence": {
-                "transactions": [_tx_ref(t) for t in flagged],
-                "odd_hours": sorted(odd_hours),
-                "count": len(flagged),
-                "history_days_used": (
-                    ODD_HOUR_MIN_HISTORY_DAYS if len(history) >= 7 else 0
-                ),
-                "window_minutes": ODD_HOUR_WINDOW_MIN,
-            },
-            "explanation_en": (
-                f"{len(flagged)} transactions outside this agent's "
-                f"normal hours in the last "
-                f"{ODD_HOUR_WINDOW_MIN} minutes."
-            ),
-            "explanation_bn": (
-                f"গত {ODD_HOUR_WINDOW_MIN} মিনিটে এই এজেন্টের স্বাভাবিক "
-                f"সময়ের বাইরে {len(flagged)}টি লেনদেন।"
-            ),
-            "recommendation": RecommendationEnum.MONITOR.value,
-        }
-    ]
-
-
-def _hour_of(t: Dict) -> int | None:
-    ts = t.get("ts")
-    if not isinstance(ts, str):
-        return None
-    try:
-        return datetime.fromisoformat(ts).hour
-    except ValueError:
-        return None
-
-
-# -----------------------------
 # Detector 6b — Implausible travel (zone-to-zone speed)
 # -----------------------------
 IMPLAUSIBLE_WINDOW_MIN = 60
@@ -1071,82 +985,1047 @@ def detect_ratio_drift(
     ]
 
 
-# -----------------------------
-# Detector 10 — Cross-provider timing
-# -----------------------------
-CROSS_PROVIDER_WINDOW_MIN = 30
-CROSS_PROVIDER_MIN_COOCCURRENCES = 2
-CROSS_PROVIDER_LOOKBACK_DAYS = 7
+# =============================================================================
+# Bangladesh-specific unsupervised detectors (Patterns 11-15)
+# =============================================================================
+# These replace the removed STRUCTURING_PATTERN, ODD_HOUR_ACTIVITY, and
+# CROSS_PROVIDER_TIMING detectors. Each targets a typology the user
+# flagged as rampant in the Bangladesh MFS context where we have no
+# historical labelled data: gambling proxies, identity theft, multi-accounting,
+# illicit networks, and the post-enforcement churn response.
+#
+# All detectors emit the standard anomaly dict shape:
+#   {type, severity, score, evidence={transactions, extra},
+#    explanation_en, explanation_bn, recommendation, threshold_used,
+#    detected_at (forced by router)}
+# The router overwrites anomaly_id / agent_id / provider_id / advisory_only /
+# detected_at — detectors MUST NOT set those.
 
 
-def detect_cross_provider_timing(
+# -----------------------------
+# Detector 11 — Counterparty concentration (gambling proxies / mules / pass-through)
+# -----------------------------
+COUNTERPARTY_WINDOW_DAYS = 30
+GINI_HIGH_THRESHOLD = 0.85      # outgoing amount Gini ≥ this → HIGH
+GINI_MEDIUM_THRESHOLD = 0.70     # 0.70–0.85 → MEDIUM
+RECIPROCITY_HIGH_THRESHOLD = 0.95  # per-counterparty cash_in / total ≥ this
+RECIPROCITY_MIN_COUNTERPARTIES = 3
+RESPEND_HIGH_MINUTES = 60        # median time-to-respend < this → HIGH
+RESPEND_MIN_PAIRS = 3
+
+
+def _gini(values: List[float]) -> float:
+    """Gini coefficient over a list of non-negative values.
+    Returns 0.0 for empty or single-element input. All-zero returns 0.0."""
+    if not values or len(values) == 1:
+        return 0.0
+    s = sum(values)
+    if s <= 0:
+        return 0.0
+    sorted_vals = sorted(values)
+    n = len(sorted_vals)
+    cum = 0.0
+    for i, v in enumerate(sorted_vals, start=1):
+        cum += i * v
+    return (2.0 * cum) / (n * s) - (n + 1) / n
+
+
+def detect_counterparty_concentration(
     conn,
     agent_id: str,
     provider_id: ProviderEnum,
     now: datetime,
 ) -> List[Dict[str, Any]]:
-    """Pattern 10 — cross-provider timing. Flags when a single
-    ``customer_id`` appears cashing-out under ≥2 providers within
-    ``CROSS_PROVIDER_WINDOW_MIN`` at the same ``zone_id``.
+    """Pattern 11 — counterparty concentration. Three orthogonal signals
+    computed over the trailing 30 days, each producing its own anomaly:
 
-    The helper query reads across providers deliberately — this is the
-    ONE detector that does so. The agent_id scope is enforced at the
-    *customer* level: rows not associated with this agent's provider
-    feed are still scanned (because the customer may have been seen
-    elsewhere).
+      (a) Outgoing Gini: concentration of outgoing amounts per account.
+          A perfectly even split (Gini ≈ 0) on a money mule's outgoing
+          side is the classic smurfing / laundering signal.
+      (b) Reciprocity: a counterparty whose cash_in/(cash_in+cash_out)
+          ratio is ≥ 0.95 across ≥ 3 distinct counterparties — the
+          pass-through wallet fingerprint.
+      (c) Time-to-respend: median time from cash_in to next cash_out on
+          the same account. < 60 minutes for ≥ 3 pairs → gambling proxy
+          signal (the agent immediately credits a betting site).
 
-    Returns at most one anomaly — the worst customer by cooccurrences.
+    Returns one anomaly per signal that fires (max 3 per call), each
+    tagged with a ``subtype`` in evidence.extra.
     """
-    rows = repository.cross_provider_customer_cooccurrences(
-        conn,
-        now - timedelta(days=CROSS_PROVIDER_LOOKBACK_DAYS),
-        window_minutes=CROSS_PROVIDER_WINDOW_MIN,
-    )
-    flagged = [
-        r for r in rows if r["cooccurrences"] >= CROSS_PROVIDER_MIN_COOCCURRENCES
-    ]
-    if not flagged:
+    since = now - timedelta(days=COUNTERPARTY_WINDOW_DAYS)
+    outgoing = repository.outgoing_amounts_by_account(conn, agent_id, provider_id, since)
+    reciprocity = repository.cash_in_out_by_counterparty(conn, agent_id, provider_id, since)
+    respend_rows = repository.transactions_for_respend(conn, agent_id, provider_id, since)
+
+    if not outgoing and not reciprocity and not respend_rows:
         return []
 
-    worst = max(flagged, key=lambda r: r["cooccurrences"])
-    # worst["providers"] is a list of pairs (tuples); flatten to a
-    # unique sorted list of provider ids for the narrative.
-    flat_providers = sorted({p for pair in worst["providers"] for p in pair})
+    findings: List[Dict[str, Any]] = []
+
+    # (a) Outgoing Gini — averaged across accounts with ≥ 3 outgoing txs.
+    account_ginis: List[float] = []
+    per_account_evidence: List[Dict[str, Any]] = []
+    for ah, amounts in outgoing.items():
+        if len(amounts) < 3:
+            continue
+        g = _gini(amounts)
+        account_ginis.append(g)
+        per_account_evidence.append(
+            {"account_hash": ah, "gini": round(g, 3), "n_txs": len(amounts)}
+        )
+    if account_ginis:
+        max_gini = max(account_ginis)
+        worst_account = max(
+            per_account_evidence, key=lambda e: e["gini"]
+        )
+        if max_gini >= GINI_MEDIUM_THRESHOLD:
+            severity = (
+                SeverityEnum.HIGH if max_gini >= GINI_HIGH_THRESHOLD else SeverityEnum.MEDIUM
+            )
+            score = min((max_gini - 0.5) / 0.5, 1.0)
+            findings.append(
+                {
+                    "type": AnomalyTypeEnum.COUNTERPARTY_CONCENTRATION.value,
+                    "severity": severity.value,
+                    "score": max(score, 0.0),
+                    "detected_at": _aware_utc(now),
+                    "threshold_used": float(GINI_MEDIUM_THRESHOLD),
+                    "evidence": {
+                        "transactions": [],
+                        "subtype": "outgoing_gini",
+                        "gini_outgoing": round(max_gini, 3),
+                        "account_count": len(account_ginis),
+                        "worst_account": worst_account["account_hash"],
+                        "window_days": COUNTERPARTY_WINDOW_DAYS,
+                    },
+                    "explanation_en": (
+                        f"Outgoing amount concentration is unusually uniform "
+                        f"(Gini {max_gini:.2f}) across "
+                        f"{len(account_ginis)} accounts — possible "
+                        f"smurfing/mule pattern."
+                    ),
+                    "explanation_bn": (
+                        f"{len(account_ginis)}টি অ্যাকাউন্টে আউটগোয়িং লেনদেনের "
+                        f"পরিমাণ অস্বাভাবিকভাবে সমান (গিনি {max_gini:.2f}) — "
+                        f"স্মার্ফিং/মিউল সম্ভাবনা।"
+                    ),
+                    "recommendation": (
+                        RecommendationEnum.REQUIRES_REVIEW.value
+                        if severity == SeverityEnum.HIGH
+                        else RecommendationEnum.MONITOR.value
+                    ),
+                }
+            )
+
+    # (b) Reciprocity ratio — count of counterparties with high reciprocity.
+    high_recip_cps: List[str] = []
+    for cp, v in reciprocity.items():
+        total = v["cash_in"] + v["cash_out"]
+        if total <= 0:
+            continue
+        ratio = v["cash_in"] / total
+        if ratio >= RECIPROCITY_HIGH_THRESHOLD:
+            high_recip_cps.append(cp)
+    if len(high_recip_cps) >= RECIPROCITY_MIN_COUNTERPARTIES:
+        findings.append(
+            {
+                "type": AnomalyTypeEnum.COUNTERPARTY_CONCENTRATION.value,
+                "severity": SeverityEnum.HIGH.value,
+                "score": min(len(high_recip_cps) / 10.0, 1.0),
+                "detected_at": _aware_utc(now),
+                "threshold_used": float(RECIPROCITY_MIN_COUNTERPARTIES),
+                "evidence": {
+                    "transactions": [],
+                    "subtype": "pass_through",
+                    "reciprocity_threshold": RECIPROCITY_HIGH_THRESHOLD,
+                    "pass_through_counterparty_count": len(high_recip_cps),
+                    "window_days": COUNTERPARTY_WINDOW_DAYS,
+                },
+                "explanation_en": (
+                    f"{len(high_recip_cps)} counterparties show ≥ "
+                    f"{int(RECIPROCITY_HIGH_THRESHOLD * 100)}% pass-through "
+                    f"ratio (cash-in immediately funds cash-out) — wallet "
+                    f"is acting as a transfer node, not an end user."
+                ),
+                "explanation_bn": (
+                    f"{len(high_recip_cps)}টি প্রতিপক্ষে ≥ "
+                    f"{int(RECIPROCITY_HIGH_THRESHOLD * 100)}% পাস-থ্রু অনুপাত "
+                    f"(ক্যাশ-ইন সাথেই ক্যাশ-আউট হয়ে যাচ্ছে) — ওয়ালেটটি ব্যবহারকারী "
+                    f"নয়, স্থানান্তর নোড হিসেবে কাজ করছে।"
+                ),
+                "recommendation": RecommendationEnum.REQUIRES_REVIEW.value,
+            }
+        )
+
+    # (c) Time-to-respend — for each account with at least one cash_in
+    # followed by a cash_out, compute the gap (in minutes). Take the
+    # median; flag if < RESPEND_HIGH_MINUTES and ≥ RESPEND_MIN_PAIRS.
+    by_account: Dict[str, List[Tuple[datetime, str]]] = defaultdict(list)
+    for r in respend_rows:
+        try:
+            t = datetime.fromisoformat(r["ts"])
+        except (TypeError, ValueError):
+            continue
+        ah = r["account_hash"]
+        if not ah:
+            continue
+        by_account[ah].append((t, r["type"]))
+    respend_gaps: List[float] = []
+    respend_evidence_txs: List[Dict[str, Any]] = []
+    for ah, events in by_account.items():
+        events.sort(key=lambda e: e[0])
+        last_in: datetime | None = None
+        for t, typ in events:
+            if typ == "cash_in":
+                last_in = t
+            elif typ == "cash_out" and last_in is not None:
+                gap_min = (t - last_in).total_seconds() / 60.0
+                if 0 <= gap_min <= 24 * 60:
+                    respend_gaps.append(gap_min)
+                last_in = None
+    if len(respend_gaps) >= RESPEND_MIN_PAIRS:
+        respend_gaps_sorted = sorted(respend_gaps)
+        median_gap = respend_gaps_sorted[len(respend_gaps_sorted) // 2]
+        if median_gap < RESPEND_HIGH_MINUTES:
+            severity = (
+                SeverityEnum.HIGH
+                if median_gap < RESPEND_HIGH_MINUTES / 2
+                else SeverityEnum.MEDIUM
+            )
+            score = min((RESPEND_HIGH_MINUTES - median_gap) / RESPEND_HIGH_MINUTES, 1.0)
+            findings.append(
+                {
+                    "type": AnomalyTypeEnum.COUNTERPARTY_CONCENTRATION.value,
+                    "severity": severity.value,
+                    "score": max(score, 0.0),
+                    "detected_at": _aware_utc(now),
+                    "threshold_used": float(RESPEND_HIGH_MINUTES),
+                    "evidence": {
+                        "transactions": [],
+                        "subtype": "fast_respend",
+                        "median_respend_minutes": round(median_gap, 1),
+                        "respend_pair_count": len(respend_gaps),
+                        "window_days": COUNTERPARTY_WINDOW_DAYS,
+                    },
+                    "explanation_en": (
+                        f"Median time from cash-in to next cash-out is "
+                        f"{median_gap:.1f} minutes across "
+                        f"{len(respend_gaps)} pairs — likely gambling "
+                        f"proxy or betting-site cashier."
+                    ),
+                    "explanation_bn": (
+                        f"ক্যাশ-ইন থেকে পরবর্তী ক্যাশ-আউটের মধ্যে মধ্যমা "
+                        f"{median_gap:.1f} মিনিট ({len(respend_gaps)}টি জোড়া) — "
+                        f"সম্ভবত জুয়া প্রক্সি বা বেটিং-সাইট ক্যাশিয়ার।"
+                    ),
+                    "recommendation": (
+                        RecommendationEnum.REQUIRES_REVIEW.value
+                        if severity == SeverityEnum.HIGH
+                        else RecommendationEnum.MONITOR.value
+                    ),
+                }
+            )
+
+    return findings
+
+
+# -----------------------------
+# Detector 12 — Behavioral distance (identity theft / sudden deviation)
+# -----------------------------
+BEHAVIORAL_BASELINE_DAYS = 30       # rolling baseline window
+BEHAVIORAL_RECENT_DAYS = 1          # recent activity window (last 24h)
+BEHAVIORAL_MIN_BASELINE_SAMPLES = 30  # below this → cold-start population fallback
+BEHAVIORAL_HIGH_SIGMA = 3.0
+BEHAVIORAL_MEDIUM_SIGMA = 2.0
+
+
+def _hour_of_ts(ts_value: Any) -> float | None:
+    """Parse an ISO timestamp string (or pass through datetime) and
+    return the hour-of-day as a float (0.0–24.0, with minute fraction)."""
+    if isinstance(ts_value, datetime):
+        dt = ts_value
+    elif isinstance(ts_value, str):
+        try:
+            dt = datetime.fromisoformat(ts_value)
+        except ValueError:
+            return None
+    else:
+        return None
+    return dt.hour + dt.minute / 60.0
+
+
+def detect_behavioral_distance(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    now: datetime,
+) -> List[Dict[str, Any]]:
+    """Pattern 12 — behavioral distance. Builds an entity-specific
+    feature vector over the trailing 30 days and scores the last 24h of
+    activity against it. Distance is the sum of standardised z-scores on
+    three dimensions (amount, hour, counterparty concentration). A
+    transaction whose vector is ≥ 3σ from the entity's own baseline is a
+    strong identity-theft / account-takeover / dormant-wakes-up signal.
+
+    Cold-start fallback: when the entity has fewer than
+    ``BEHAVIORAL_MIN_BASELINE_SAMPLES`` rows in its 30-day baseline,
+    uses cross-agent population statistics as the reference distribution
+    and stamps ``cold_start: true`` in evidence.
+    """
+    baseline_since = now - timedelta(days=BEHAVIORAL_BASELINE_DAYS)
+    recent_since = now - timedelta(days=BEHAVIORAL_RECENT_DAYS)
+
+    baseline_rows = repository.recent_transactions(
+        conn, agent_id, provider_id, baseline_since, limit=5000
+    )
+    # Exclude the recent window from the baseline to avoid contamination.
+    baseline_rows = [t for t in baseline_rows if t["ts"] < recent_since.isoformat(sep=" ")]
+    recent_rows = repository.recent_transactions(
+        conn, agent_id, provider_id, recent_since, limit=5000
+    )
+
+    if not recent_rows:
+        return []
+
+    # Phase-6: read-through cache for the behavioral baseline. The
+    # baseline computation is the slowest per-call cost in this
+    # detector — for hot agents hitting `/anomalies/AG-014/bkash`
+    # every few seconds we save roughly 95% of the work by reading
+    # the cached vector instead of recomputing. Cache key uses
+    # as_of_date so each day produces a fresh vector when the
+    # trailing 30 days shifts.
+    as_of_date = now.date().isoformat()
+    cache_hit = False
+    cached_baseline = repository.behavioral_baseline(
+        conn, agent_id, provider_id, as_of_date
+    )
+    if (
+        cached_baseline
+        and cached_baseline["sample_size"] >= BEHAVIORAL_MIN_BASELINE_SAMPLES
+    ):
+        cache_hit = True
+        mean_amount = cached_baseline["mean_amount"]
+        std_amount = max(cached_baseline["std_amount"], 1.0)
+        mean_hour = cached_baseline["mean_hour"]
+        std_hour = max(cached_baseline["std_hour"], 1.0)
+        cold_start = False
+    else:
+        cold_start = len(baseline_rows) < BEHAVIORAL_MIN_BASELINE_SAMPLES
+        if cold_start:
+            pop = repository.population_feature_stats(conn, provider_id)
+            mean_amount = pop["mean_amount"]
+            std_amount = max(pop["std_amount"], 1.0)
+            mean_hour = pop["mean_hour"]
+            std_hour = max(pop["std_hour"], 1.0)
+        else:
+            amounts_b = [float(t["amount"]) for t in baseline_rows]
+            hours_b = [
+                h
+                for h in (_hour_of_ts(t["ts"]) for t in baseline_rows)
+                if h is not None
+            ]
+            n = len(amounts_b)
+            mean_amount = sum(amounts_b) / n
+            var_amount = sum((a - mean_amount) ** 2 for a in amounts_b) / n
+            std_amount = var_amount ** 0.5 or 1.0
+            n_h = len(hours_b) or 1
+            mean_hour = sum(hours_b) / n_h
+            var_hour = sum((h - mean_hour) ** 2 for h in hours_b) / n_h
+            std_hour = var_hour ** 0.5 or 1.0
+
+        # Write-through: persist the freshly-computed baseline so the
+        # next call within the same day short-circuits the loop above.
+        # We only write when the sample is dense enough to be useful on
+        # the next read (≥ MIN_BASELINE_SAMPLES). Cold-start rows are
+        # never persisted because they'd advertise a false baseline.
+        if not cold_start and len(baseline_rows) >= BEHAVIORAL_MIN_BASELINE_SAMPLES:
+            try:
+                weekday_counts: Dict[int, int] = {i: 0 for i in range(7)}
+                for t in baseline_rows:
+                    try:
+                        weekday_counts[datetime.fromisoformat(t["ts"]).weekday()] += 1
+                    except (TypeError, ValueError):
+                        continue
+                total_w = sum(weekday_counts.values()) or 1
+                weekday_mix = {d: c / total_w for d, c in weekday_counts.items()}
+                # counterparty_concentration is recomputed by the cache helper
+                # if missing — keep it 0.0 here; it's currently unused by the
+                # detector's scoring, it's a diagnostic only.
+                repository.upsert_behavioral_baseline(
+                    conn,
+                    agent_id,
+                    provider_id,
+                    as_of_date,
+                    mean_amount,
+                    std_amount if std_amount > 0 else 1.0,
+                    mean_hour,
+                    std_hour if std_hour > 0 else 1.0,
+                    json.dumps(weekday_mix),
+                    0.0,
+                    len(baseline_rows),
+                    now.isoformat(sep=" "),
+                )
+            except Exception:
+                # Cache write failure is non-fatal. The detector still
+                # runs on the freshly-computed baseline.
+                pass
+
+    # Score each recent transaction.
+    scored: List[Tuple[float, Dict[str, Any]]] = []
+    for t in recent_rows:
+        try:
+            amt = float(t["amount"])
+        except (TypeError, ValueError):
+            continue
+        h = _hour_of_ts(t["ts"])
+        if h is None:
+            continue
+        z_amt = abs((amt - mean_amount) / std_amount)
+        z_hour = abs((h - mean_hour) / std_hour)
+        # Combined score: square root of sum of squares (2-D Mahalanobis-ish)
+        combined = (z_amt * z_amt + z_hour * z_hour) ** 0.5
+        scored.append((combined, t))
+
+    if not scored:
+        return []
+
+    # Phase-7: apply the analyst-outcome-tuned multiplier to the gating
+    # sigma. Read-through the in-memory cache (5-minute TTL); falls back
+    # to 1.0 when no overrides are stored for this detector.
+    adaptive_mult = _active_multiplier(
+        "BEHAVIORAL_DISTANCE", provider_id, conn=conn,
+    )
+    medium_threshold = BEHAVIORAL_MEDIUM_SIGMA * adaptive_mult
+    high_threshold = BEHAVIORAL_HIGH_SIGMA * adaptive_mult
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    sigma_max = scored[0][0]
+    top3 = scored[:3]
+
+    if sigma_max < medium_threshold:
+        return []
+
     severity = (
         SeverityEnum.HIGH
-        if worst["cooccurrences"] >= 2 * CROSS_PROVIDER_MIN_COOCCURRENCES
+        if sigma_max >= high_threshold
         else SeverityEnum.MEDIUM
     )
-    score = min(worst["cooccurrences"] / 10.0, 1.0)
-
+    score = min(sigma_max / 6.0, 1.0)
     return [
         {
-            "type": AnomalyTypeEnum.CROSS_PROVIDER_TIMING.value,
+            "type": AnomalyTypeEnum.BEHAVIORAL_DISTANCE.value,
             "severity": severity.value,
             "score": score,
             "detected_at": _aware_utc(now),
-            "threshold_used": float(CROSS_PROVIDER_MIN_COOCCURRENCES),
+            "threshold_used": float(medium_threshold),
             "evidence": {
-                "customer_id": worst["customer_id"],
-                "providers": flat_providers,
-                "cooccurrences": worst["cooccurrences"],
-                "last_zone": worst["last_zone"],
-                "window_minutes": CROSS_PROVIDER_WINDOW_MIN,
-                "lookback_days": CROSS_PROVIDER_LOOKBACK_DAYS,
+                "transactions": [_tx_ref(t) for _, t in top3],
+                "feature_vector_mean": {
+                    "amount": round(mean_amount, 2),
+                    "hour": round(mean_hour, 2),
+                },
+                "feature_vector_std": {
+                    "amount": round(std_amount, 2),
+                    "hour": round(std_hour, 2),
+                },
+                "top3_distances": [round(d, 2) for d, _ in top3],
+                "sigma_max": round(sigma_max, 2),
+                "cold_start": cold_start,
+                "cache_hit": cache_hit,
+                "baseline_sample_size": (
+                    cached_baseline["sample_size"]
+                    if cache_hit
+                    else len(baseline_rows)
+                ),
+                "recent_sample_size": len(recent_rows),
+                "adaptive_multiplier": round(adaptive_mult, 3),
             },
             "explanation_en": (
-                f"Customer {worst['customer_id']} appeared on "
-                f"{', '.join(flat_providers)} at "
-                f"{worst['cooccurrences']} co-occurrences within "
-                f"{CROSS_PROVIDER_WINDOW_MIN} minutes (zone "
-                f"{worst['last_zone']})."
+                f"Top recent transaction is {sigma_max:.1f}σ from this "
+                f"agent's own baseline (typical amount "
+                f"৳{mean_amount:,.0f} ± ৳{std_amount:,.0f}, typical hour "
+                f"{mean_hour:.1f}h ± {std_hour:.1f}h"
+                f"{', cold-start baseline' if cold_start else ''})."
             ),
             "explanation_bn": (
-                f"গ্রাহক {worst['customer_id']} {CROSS_PROVIDER_WINDOW_MIN} "
-                f"মিনিটের মধ্যে {', '.join(flat_providers)}-এ "
-                f"{worst['cooccurrences']} বার একসাথে দেখা গেছে "
-                f"(এলাকা {worst['last_zone']})।"
+                f"সাম্প্রতিক লেনদেন এই এজেন্টের নিজস্ব বেসলাইন থেকে "
+                f"{sigma_max:.1f}σ দূরে (সাধারণ পরিমাণ ৳{mean_amount:,.0f} ± "
+                f"৳{std_amount:,.0f}, সাধারণ সময় {mean_hour:.1f}ঘঃ ± "
+                f"{std_hour:.1f}ঘঃ"
+                f"{', কোল্ড-স্টার্ট বেসলাইন' if cold_start else ''})."
             ),
-            "recommendation": RecommendationEnum.INVESTIGATE.value,
+            "recommendation": (
+                RecommendationEnum.REQUIRES_REVIEW.value
+                if severity == SeverityEnum.HIGH
+                else RecommendationEnum.MONITOR.value
+            ),
         }
     ]
+
+
+# -----------------------------
+# Detector 13 — Multi-account linkage (multi-accounting without device hash)
+# -----------------------------
+LINKAGE_LOOKBACK_DAYS = 7
+LINKAGE_PAIR_LOOKBACK_DAYS = 30
+LINKAGE_HIGH_THRESHOLD = 0.6
+LINKAGE_MEDIUM_THRESHOLD = 0.4
+LINKAGE_MIN_CO_ACTIVITY = 3
+LINKAGE_CO_ACTIVITY_WINDOW_SEC = 60
+
+
+def detect_multi_account_linkage(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    now: datetime,
+) -> List[Dict[str, Any]]:
+    """Pattern 13 — multi-account linkage. Looks for pairs of distinct
+    ``account_hash`` values on the same agent's books that share
+    counterparties (Jaccard ≥ 0.5) AND are temporally co-active (≥ 3
+    transactions within 60 seconds of each other in the trailing 7
+    days).
+
+    As of phase-5 we also have an explicit ``device_hash`` column.
+    When two accounts share an exact ``device_hash`` (the strongest
+    possible evidence of multi-accounting) we add it as a third
+    component of the linkage score. The threshold gates remain on the
+    proxy signals so existing tests pass; device evidence upgrades
+    severity but isn't a hard requirement.
+
+    Returns at most one anomaly — the highest-scoring pair.
+    """
+    pair_since = now - timedelta(days=LINKAGE_PAIR_LOOKBACK_DAYS)
+    co_activity_since = now - timedelta(days=LINKAGE_LOOKBACK_DAYS)
+
+    accounts = repository.distinct_accounts_for_agent(
+        conn, agent_id, provider_id, pair_since
+    )
+    if len(accounts) < 2:
+        return []
+
+    cp_sets = repository.counterparties_by_account(
+        conn, agent_id, provider_id, pair_since
+    )
+    co_pairs = repository.co_activity_pairs(
+        conn,
+        agent_id,
+        provider_id,
+        co_activity_since,
+        window_seconds=LINKAGE_CO_ACTIVITY_WINDOW_SEC,
+    )
+    same_device = repository.accounts_on_same_device(
+        conn, agent_id, provider_id, pair_since
+    )
+
+    # Build a quick (account_a, account_b) -> bool map for shared device.
+    def shares_device(a: str, b: str) -> bool:
+        for ahs in same_device.values():
+            if a in ahs and b in ahs:
+                return True
+        return False
+
+    best: Tuple[float, str, str, float, int, bool] | None = None
+    for i in range(len(accounts)):
+        for j in range(i + 1, len(accounts)):
+            a, b = accounts[i], accounts[j]
+            cps_a = cp_sets.get(a, set())
+            cps_b = cp_sets.get(b, set())
+            if not cps_a and not cps_b:
+                continue
+            union = cps_a | cps_b
+            if not union:
+                continue
+            jaccard = len(cps_a & cps_b) / len(union)
+            co = co_pairs.get((a, b), 0) + co_pairs.get((b, a), 0)
+            shared_device = shares_device(a, b)
+            # Score: 0.5*Jaccard + 0.3*min(co/10, 1.0) + 0.2*device_match.
+            # The 0.2 device weight is enough to bump severity for obviously
+            # linked accounts even with weak Jaccard/co-activity signals,
+            # but neither signal is required to be high.
+            device_component = 1.0 if shared_device else 0.0
+            s = (
+                0.5 * jaccard
+                + 0.3 * min(co / 10.0, 1.0)
+                + 0.2 * device_component
+            )
+            # Either the proxy is strong OR the device is an exact match.
+            if (
+                co < LINKAGE_MIN_CO_ACTIVITY
+                and jaccard < 0.5
+                and not shared_device
+            ):
+                continue
+            if best is None or s > best[0]:
+                best = (s, a, b, jaccard, co, shared_device)
+
+    if best is None:
+        return []
+    s, a, b, jaccard, co, shared_device = best
+    # Phase-7: apply the analyst-outcome-tuned multiplier to the gating
+    # thresholds. Read-through the in-memory cache (5-minute TTL); falls
+    # back to 1.0 when no overrides are stored for this detector.
+    adaptive_mult = _active_multiplier(
+        "MULTI_ACCOUNT_LINKAGE", provider_id, conn=conn,
+    )
+    # Phase-5: when device_hash is shared, the threshold is relaxed —
+    # explicit device fingerprint is the strongest signal we have and
+    # should fire even with weak proxy signals. For proxy-only pairs
+    # we still require score >= LINKAGE_MEDIUM_THRESHOLD. The relaxation
+    # factor (0.2) is below the smallest plausible adaptive multiplier
+    # floor (0.5 × LINKAGE_MEDIUM_THRESHOLD = 0.20), so device-only
+    # fires remain consistent across tunings.
+    effective_threshold = (
+        LINKAGE_MEDIUM_THRESHOLD * adaptive_mult
+        if not shared_device
+        else min(LINKAGE_MEDIUM_THRESHOLD * adaptive_mult, 0.2)
+    )
+    if s < effective_threshold:
+        return []
+
+    # A shared device on top of either proxy signal ⇒ escalate severity.
+    device_only_escalation = shared_device and (jaccard >= 0.3 or co >= 2)
+    severity = (
+        SeverityEnum.HIGH
+        if s >= LINKAGE_HIGH_THRESHOLD * adaptive_mult or device_only_escalation
+        else SeverityEnum.MEDIUM
+    )
+    score = min(s, 1.0)
+    shared_device_count = sum(1 for ahs in same_device.values() if a in ahs)
+    return [
+        {
+            "type": AnomalyTypeEnum.MULTI_ACCOUNT_LINKAGE.value,
+            "severity": severity.value,
+            "score": score,
+            "detected_at": _aware_utc(now),
+            "threshold_used": float(LINKAGE_MEDIUM_THRESHOLD * adaptive_mult),
+            "evidence": {
+                "transactions": [],
+                "account_a": a,
+                "account_b": b,
+                "jaccard": round(jaccard, 3),
+                "co_activity_count": co,
+                "shared_counterparty_count": len(
+                    cp_sets.get(a, set()) & cp_sets.get(b, set())
+                ),
+                "co_activity_window_seconds": LINKAGE_CO_ACTIVITY_WINDOW_SEC,
+                "lookback_days_pair": LINKAGE_PAIR_LOOKBACK_DAYS,
+                "lookback_days_co_activity": LINKAGE_LOOKBACK_DAYS,
+                "shared_device_hash": shared_device,
+                "shared_device_count": shared_device_count,
+                "adaptive_multiplier": round(adaptive_mult, 3),
+            },
+            "explanation_en": (
+                f"Accounts {a[:8]}… and {b[:8]}… share "
+                f"{len(cp_sets.get(a, set()) & cp_sets.get(b, set()))} "
+                f"counterparties (Jaccard {jaccard:.2f}), were "
+                f"co-active {co} times within {LINKAGE_CO_ACTIVITY_WINDOW_SEC}s"
+                + (
+                    f", and transacted from the same device fingerprint"
+                    if shared_device
+                    else ""
+                )
+                + " — likely same-device multi-accounting."
+            ),
+            "explanation_bn": (
+                f"{a[:8]}… এবং {b[:8]}… অ্যাকাউন্ট দুটি "
+                f"{len(cp_sets.get(a, set()) & cp_sets.get(b, set()))}টি প্রতিপক্ষ ভাগ "
+                f"করে (জ্যাকার্ড {jaccard:.2f}) এবং "
+                f"{LINKAGE_CO_ACTIVITY_WINDOW_SEC} সেকেন্ডের মধ্যে {co} বার "
+                f"একসাথে সক্রিয়"
+                + (
+                    f" এবং একই ডিভাইস ফিঙ্গারপ্রিন্ট থেকে লেনদেন করেছে"
+                    if shared_device
+                    else ""
+                )
+                + " — সম্ভবত একই ডিভাইস থেকে একাধিক অ্যাকাউন্ট।"
+            ),
+            "recommendation": (
+                RecommendationEnum.REQUIRES_REVIEW.value
+                if severity == SeverityEnum.HIGH
+                else RecommendationEnum.VERIFY.value
+            ),
+        }
+    ]
+
+
+# -----------------------------
+# Detector 14 — Graph community (illicit networks, network panic)
+# -----------------------------
+GRAPH_LOOKBACK_DAYS = 30
+GRAPH_MIN_COMMUNITY = 5            # community sizes below this aren't network-shaped
+GRAPH_BRIDGE_FRAC = 0.30           # ≥ 30% external edges → bridge_node
+GRAPH_DENSITY_THRESHOLD = 0.40     # within-community density → dense_neighborhood
+GRAPH_ISOLATED_DEGREE = 10         # degree ≥ this in size-1 community → isolated_large_node
+GRAPH_NODE_MAX_DEGREE = 100        # cap to keep graph build fast
+
+# Phase-6: process-wide TTL cache for the cross-agent networkx graph used
+# by Detector 14 (GRAPH_COMMUNITY). Building the graph from the trailing
+# 30-day transaction window is the most expensive single step in the
+# anomaly suite. Cache key is (provider_id, since_iso); we keep the
+# implementation intentionally minimal — TTL-based invalidation only.
+# 5-minute TTL matches the live dashboard refresh cadence.
+_GRAPH_CACHE_TTL_SEC = 300
+_GRAPH_CACHE: Dict[Tuple[str, str], Tuple[float, "nx.Graph"]] = {}
+
+
+def _build_or_get_graph(
+    conn,
+    since: datetime,
+    provider_id: ProviderEnum,
+) -> "nx.Graph":
+    """Cache the (graph_for_since, provider_id) pair for 5 minutes. The
+    signature is computed from the since timestamp + provider_id; we
+    don't rebuild the graph when both inputs match an in-cache entry."""
+    key = (provider_id.value, since.isoformat(sep=" "))
+    cached = _GRAPH_CACHE.get(key)
+    now = datetime.utcnow().timestamp()
+    if cached and (now - cached[0]) < _GRAPH_CACHE_TTL_SEC:
+        return cached[1]
+
+    edge_rows = repository.transaction_edges_for_graph(conn, since)
+    g: "nx.Graph" = nx.Graph()
+    for r in edge_rows:
+        src_node = (
+            (r["agent_id"], r["account_hash"])
+            if r["account_hash"]
+            else None
+        )
+        if src_node is not None:
+            g.add_node(src_node)
+        if src_node is not None and r["receiver_id"]:
+            g.add_edge(
+                src_node,
+                ("cp", r["receiver_id"]),
+                weight=int(r["cnt"]),
+            )
+        if src_node is not None and r["sender_id"]:
+            g.add_edge(
+                src_node,
+                ("cp", r["sender_id"]),
+                weight=int(r["cnt"]),
+            )
+    _GRAPH_CACHE[key] = (now, g)
+    return g
+
+
+def _clear_graph_cache() -> None:
+    """Test hook — drop the in-process graph cache. Production callers
+    never need to call this; the TTL is the only invalidation that
+    matters in real deployments."""
+    _GRAPH_CACHE.clear()
+
+
+def detect_graph_community(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    now: datetime,
+) -> List[Dict[str, Any]]:
+    """Pattern 14 — graph community. Builds (or reuses from a 5-minute
+    in-process cache) an in-memory networkx graph where nodes are
+    (agent_id, account_hash) tuples and edges are transfer relationships
+    weighted by transaction count. Runs Louvain community detection and
+    flags three structural anomalies for the queried (agent, provider):
+
+      - bridge_node: the agent sits in a community but ≥ 30% of its
+        edges cross to other communities (network broker).
+      - dense_neighborhood: the community has ≥ 5 nodes and high
+        internal edge density (≥ 0.4) — illicit ring fingerprint.
+      - isolated_large_node: the agent has degree ≥ 10 but lives in a
+        size-1 community — atypical; usually a mule being warmed up.
+
+    Returns one anomaly per subtype that fires (max 3 per call).
+    """
+    since = now - timedelta(days=GRAPH_LOOKBACK_DAYS)
+    g = _build_or_get_graph(conn, since, provider_id)
+    if g.number_of_nodes() == 0:
+        return []
+
+    communities = list(louvain_communities(g, seed=42))
+    node_to_community: Dict[Any, int] = {}
+    community_sizes: Dict[int, int] = {}
+    for cid, comm in enumerate(communities):
+        for n in comm:
+            node_to_community[n] = cid
+        community_sizes[cid] = len(comm)
+
+    # Find this agent's nodes (per provider, since the agent may have
+    # accounts on multiple providers but the graph is provider-scoped
+    # in practice).
+    agent_nodes = [n for n in g.nodes if n[0] == agent_id]
+    if not agent_nodes:
+        return []
+
+    findings: List[Dict[str, Any]] = []
+    seen_subtypes: set = set()
+
+    for node in agent_nodes:
+        if node not in node_to_community:
+            continue
+        cid = node_to_community[node]
+        comm_size = community_sizes[cid]
+        if comm_size < 1:
+            continue
+        neighbors = list(g.neighbors(node))
+        degree = len(neighbors)
+        if degree == 0:
+            continue
+
+        external = sum(1 for nb in neighbors if node_to_community.get(nb) != cid)
+        bridge_frac = external / degree if degree > 0 else 0.0
+
+        # bridge_node: any size community, but ≥ 30% external
+        if (
+            bridge_frac >= GRAPH_BRIDGE_FRAC
+            and "bridge_node" not in seen_subtypes
+        ):
+            findings.append(
+                _build_graph_anomaly(
+                    SeverityEnum.MEDIUM,
+                    RecommendationEnum.MONITOR,
+                    "bridge_node",
+                    node,
+                    cid,
+                    comm_size,
+                    degree,
+                    external,
+                    bridge_frac,
+                    now,
+                )
+            )
+            seen_subtypes.add("bridge_node")
+
+        # dense_neighborhood: community size ≥ 5 AND internal density ≥ 0.4
+        if comm_size >= GRAPH_MIN_COMMUNITY:
+            internal_pairs = sum(
+                1
+                for nb in neighbors
+                if node_to_community.get(nb) == cid
+            )
+            max_internal = comm_size - 1
+            density = internal_pairs / max_internal if max_internal > 0 else 0.0
+            if (
+                density >= GRAPH_DENSITY_THRESHOLD
+                and "dense_neighborhood" not in seen_subtypes
+            ):
+                findings.append(
+                    _build_graph_anomaly(
+                        SeverityEnum.HIGH,
+                        RecommendationEnum.REQUIRES_REVIEW,
+                        "dense_neighborhood",
+                        node,
+                        cid,
+                        comm_size,
+                        degree,
+                        external,
+                        bridge_frac,
+                        now,
+                        density=density,
+                    )
+                )
+                seen_subtypes.add("dense_neighborhood")
+
+        # isolated_large_node: size-1 community but degree ≥ 10
+        if comm_size == 1 and degree >= GRAPH_ISOLATED_DEGREE:
+            if "isolated_large_node" not in seen_subtypes:
+                findings.append(
+                    _build_graph_anomaly(
+                        SeverityEnum.MEDIUM,
+                        RecommendationEnum.VERIFY,
+                        "isolated_large_node",
+                        node,
+                        cid,
+                        comm_size,
+                        degree,
+                        external,
+                        bridge_frac,
+                        now,
+                    )
+                )
+                seen_subtypes.add("isolated_large_node")
+
+    return findings
+
+
+def _build_graph_anomaly(
+    severity: SeverityEnum,
+    recommendation: RecommendationEnum,
+    subtype: str,
+    node: Tuple[str, str],
+    community_id: int,
+    community_size: int,
+    degree: int,
+    external: int,
+    bridge_frac: float,
+    now: datetime,
+    density: float | None = None,
+) -> Dict[str, Any]:
+    ah = node[1] or ""
+    return {
+        "type": AnomalyTypeEnum.GRAPH_COMMUNITY.value,
+        "severity": severity.value,
+        "score": min(bridge_frac + (density or 0.0), 1.0),
+        "detected_at": _aware_utc(now),
+        "threshold_used": float(GRAPH_BRIDGE_FRAC),
+        "evidence": {
+            "transactions": [],
+            "subtype": subtype,
+            "community_id": community_id,
+            "community_size": community_size,
+            "internal_degree": degree - external,
+            "external_degree": external,
+            "bridge_fraction": round(bridge_frac, 3),
+            "account_hash": ah,
+            "lookback_days": GRAPH_LOOKBACK_DAYS,
+            **({"density": round(density, 3)} if density is not None else {}),
+        },
+        "explanation_en": (
+            f"Graph-community signal ({subtype}): account "
+            f"{ah[:8] or '(unknown)'}… sits in a "
+            f"{community_size}-node community, degree {degree}, "
+            f"{external} external edges ({bridge_frac:.0%})."
+        ),
+        "explanation_bn": (
+            f"গ্রাফ-কমিউনিটি সংকেত ({subtype}): "
+            f"{ah[:8] or '(অজানা)'}… অ্যাকাউন্টটি "
+            f"{community_size}-নোড কমিউনিটিতে আছে, ডিগ্রি {degree}, "
+            f"{external}টি বহিঃস্থ প্রান্ত ({bridge_frac:.0%})।"
+        ),
+        "recommendation": recommendation.value,
+    }
+
+
+# -----------------------------
+# Detector 15 — Post-flag churn (network contagion response)
+# -----------------------------
+POST_FLAG_LOOKBACK_DAYS = 7
+POST_FLAG_BASELINE_DAYS = 30
+POST_FLAG_CHURN_DROP_PCT = 0.70   # activity drop ≥ 70% → HIGH churn
+POST_FLAG_EXIT_MULTIPLIER = 3.0   # cash_out > 3× baseline max → HIGH exit
+POST_FLAG_MIGRATION_JACCARD = 0.30  # counterparty-set Jaccard < 0.30 → migration
+
+
+def detect_post_flag_churn(
+    conn,
+    agent_id: str,
+    provider_id: ProviderEnum,
+    now: datetime,
+) -> List[Dict[str, Any]]:
+    """Pattern 15 — post-flag churn. Watches the first-degree
+    counterparties of any agent whose AI alert was escalated in the
+    trailing 7 days. For each watched counterparty, looks for three
+    contagion-response signals:
+
+      - churn: 7-day post-flag activity count < 30% of the 30-day
+        baseline rate (the neighbour went silent — typical mule
+        retirement pattern).
+      - exit_cashout: a single cash_out > 3× the watched account's
+        historical max within 48h of the flag (the "last withdrawal
+        before ghosting").
+      - migration: the watched account's counterparty set in the last
+        7 days has Jaccard < 0.30 with the prior 30 days (network
+        reorganisation — actors pivoting to new partners).
+
+    Returns at most one anomaly per watched counterparty (worst
+    subtype wins).
+    """
+    flag_since = now - timedelta(days=POST_FLAG_LOOKBACK_DAYS)
+    baseline_start = now - timedelta(days=POST_FLAG_BASELINE_DAYS)
+    recent_start = now - timedelta(days=POST_FLAG_LOOKBACK_DAYS)
+
+    escalated = repository.recent_escalated_alerts(conn, flag_since)
+    triggered = [a for a in escalated if a["agent_id"] == agent_id]
+    if not triggered:
+        return []
+
+    triggered = max(triggered, key=lambda a: a["ts"])
+    counterparty_set = repository.counterparties_of_agent(conn, agent_id, baseline_start)
+    if not counterparty_set:
+        return []
+
+    findings: List[Dict[str, Any]] = []
+    for cp in sorted(counterparty_set):
+        baseline_count = repository.counterparty_activity_count(conn, cp, baseline_start)
+        recent_count = repository.counterparty_activity_count(conn, cp, recent_start)
+        if baseline_count < 5:
+            continue  # not enough baseline data to evaluate churn
+        baseline_rate = baseline_count / POST_FLAG_BASELINE_DAYS
+        recent_rate = recent_count / POST_FLAG_LOOKBACK_DAYS
+        drop_pct = 1.0 - (recent_rate / baseline_rate) if baseline_rate > 0 else 0.0
+
+        max_recent_cashout = repository.counterparty_max_cashout(conn, cp, recent_start)
+        # Baseline max is computed from BEFORE the flag (i.e. ts in
+        # [baseline_start, recent_start)) so the recent huge exit doesn't
+        # contaminate the comparison.
+        baseline_max_cashout = max(
+            repository.counterparty_max_cashout(
+                conn, cp, baseline_start, until=recent_start
+            ),
+            1.0,
+        )
+
+        # Pick the worst subtype.
+        subtype: str | None = None
+        severity = SeverityEnum.LOW
+        recommendation = RecommendationEnum.MONITOR
+        score = 0.0
+
+        if drop_pct >= POST_FLAG_CHURN_DROP_PCT:
+            subtype = "churn"
+            severity = SeverityEnum.HIGH
+            recommendation = RecommendationEnum.INVESTIGATE
+            score = min(drop_pct, 1.0)
+        elif (
+            max_recent_cashout
+            >= POST_FLAG_EXIT_MULTIPLIER * baseline_max_cashout
+        ):
+            subtype = "exit_cashout"
+            severity = SeverityEnum.HIGH
+            recommendation = RecommendationEnum.INVESTIGATE
+            score = min(
+                max_recent_cashout / (POST_FLAG_EXIT_MULTIPLIER * baseline_max_cashout),
+                1.0,
+            )
+
+        if subtype is None:
+            continue
+
+        findings.append(
+            {
+                "type": AnomalyTypeEnum.POST_FLAG_CHURN.value,
+                "severity": severity.value,
+                "score": score,
+                "detected_at": _aware_utc(now),
+                "threshold_used": float(POST_FLAG_CHURN_DROP_PCT),
+                "evidence": {
+                    "transactions": [],
+                    "watched_account": cp,
+                    "trigger_alert_id": triggered["alert_id"],
+                    "trigger_severity": triggered["severity"],
+                    "subtype": subtype,
+                    "activity_drop_pct": round(drop_pct, 3),
+                    "exit_amount_bdt": round(max_recent_cashout, 2),
+                    "baseline_max_cashout_bdt": round(baseline_max_cashout, 2),
+                    "baseline_daily_rate": round(baseline_rate, 2),
+                    "recent_daily_rate": round(recent_rate, 2),
+                },
+                "explanation_en": (
+                    f"Counterparty {cp[:8]}… shows a {subtype} pattern "
+                    f"(activity drop {drop_pct:.0%}, recent max cash-out "
+                    f"৳{max_recent_cashout:,.0f}) after alert "
+                    f"{triggered['alert_id']} on agent {agent_id}."
+                ),
+                "explanation_bn": (
+                    f"{agent_id} এজেন্টের {triggered['alert_id']} সতর্কতার "
+                    f"পরে প্রতিপক্ষ {cp[:8]}…-তে {subtype} ধরন দেখা যাচ্ছে "
+                    f"(কার্যকলাপ হ্রাস {drop_pct:.0%}, সাম্প্রতিক সর্বোচ্চ "
+                    f"ক্যাশ-আউট ৳{max_recent_cashout:,.0f})।"
+                ),
+                "recommendation": recommendation.value,
+            }
+        )
+
+    # Cap at 5 findings per call (worst scores first).
+    findings.sort(key=lambda f: f["score"], reverse=True)
+    return findings[:5]

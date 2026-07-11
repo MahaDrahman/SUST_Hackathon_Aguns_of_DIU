@@ -86,8 +86,16 @@ def test_anomalies_for_agent_returns_typed_response(app_client):
             "VELOCITY_SPIKE",
             "REPEATED_AMOUNT",
             "BALANCE_CONFLICT",
-            "STRUCTURING_PATTERN",
+            "CIRCULAR_ACTIVITY",
+            "IMPLAUSIBLE_TRAVEL",
             "ABNORMAL_FAILURE_RATE",
+            "FAN_IN_PATTERN",
+            "RATIO_DRIFT",
+            "COUNTERPARTY_CONCENTRATION",
+            "BEHAVIORAL_DISTANCE",
+            "MULTI_ACCOUNT_LINKAGE",
+            "GRAPH_COMMUNITY",
+            "POST_FLAG_CHURN",
         }
 
 
@@ -155,13 +163,15 @@ def test_response_includes_all_11_type_keys_in_openapi(app_client):
     assert set(type_enum) == {
         "VELOCITY_SPIKE",
         "REPEATED_AMOUNT",
-        "STRUCTURING_PATTERN",
         "CIRCULAR_ACTIVITY",
         "BALANCE_CONFLICT",
-        "ODD_HOUR_ACTIVITY",
         "IMPLAUSIBLE_TRAVEL",
         "ABNORMAL_FAILURE_RATE",
         "FAN_IN_PATTERN",
         "RATIO_DRIFT",
-        "CROSS_PROVIDER_TIMING",
+        "COUNTERPARTY_CONCENTRATION",
+        "BEHAVIORAL_DISTANCE",
+        "MULTI_ACCOUNT_LINKAGE",
+        "GRAPH_COMMUNITY",
+        "POST_FLAG_CHURN",
     }

@@ -81,7 +81,7 @@ def test_composite_score_is_noisy_or():
     """Confirm the math: composite = 1 - prod(1 - p_i)."""
     a1 = _a(AnomalyTypeEnum.VELOCITY_SPIKE.value, score=0.5)
     a2 = _a(AnomalyTypeEnum.REPEATED_AMOUNT.value, score=0.5)
-    a3 = _a(AnomalyTypeEnum.STRUCTURING_PATTERN.value, score=0.5)
+    a3 = _a(AnomalyTypeEnum.RATIO_DRIFT.value, score=0.5)
     a1["provider_id"] = a2["provider_id"] = a3["provider_id"] = ProviderEnum.BKASH
     out = anomaly.combine_anomalies([a1, a2, a3], now=NOW)
     block = out[0]["composite_signal"]
@@ -91,7 +91,7 @@ def test_composite_score_is_noisy_or():
         [
             "VELOCITY_SPIKE",
             "REPEATED_AMOUNT",
-            "STRUCTURING_PATTERN",
+            "RATIO_DRIFT",
         ]
     )
 

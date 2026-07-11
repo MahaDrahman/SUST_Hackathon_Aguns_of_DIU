@@ -96,11 +96,26 @@ def test_all_5_detectors_handle_empty_db(seeded_db):
         anomaly_service.detect_velocity,
         anomaly_service.detect_repeated_amounts,
         anomaly_service.detect_balance_conflict,
-        anomaly_service.detect_structuring,
+        anomaly_service.detect_circular_activity,
         anomaly_service.detect_failure_rate,
     ):
         out = fn(seeded_db, "AG-014", ProviderEnum.BKASH, now)
         assert isinstance(out, list)
+
+
+def test_all_bangladesh_detectors_handle_empty_db(seeded_db):
+    """The five new Bangladesh-specific detectors handle empty DB cleanly."""
+    now = datetime(2026, 7, 11, 16, 0, 0)
+    for fn in (
+        anomaly_service.detect_counterparty_concentration,
+        anomaly_service.detect_behavioral_distance,
+        anomaly_service.detect_multi_account_linkage,
+        anomaly_service.detect_graph_community,
+        anomaly_service.detect_post_flag_churn,
+    ):
+        out = fn(seeded_db, "AG-014", ProviderEnum.BKASH, now)
+        assert isinstance(out, list)
+        assert out == []
 
 
 def test_unknown_provider_string_to_enum():

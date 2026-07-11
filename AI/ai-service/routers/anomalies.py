@@ -1,6 +1,6 @@
 """Anomaly endpoints — refined plan §9.2 + §4.
 
-Single agent endpoint runs all 10 detectors across all 4 scopes
+Single agent endpoint runs all 12 detectors across all 4 scopes
 (bkash, nagad, rocket, cash), runs combine_anomalies, attaches the
 bilingual advisory (narrative + follow-up action), and returns the
 result with all the schema-level invariants bolted on.
@@ -23,7 +23,8 @@ from typing import Dict, List
 from fastapi import APIRouter, Depends, HTTPException
 
 from data_access import connection as db_connection
-from models.enums import ProviderEnum
+from data_access import repository
+from models.enums import ProviderEnum, RegimeEnum
 from models.schemas import (
     Anomaly,
     AnomalyAdvisory,
@@ -79,23 +80,39 @@ def _run_all_detectors(
     provider_id: ProviderEnum,
     now: datetime,
 ) -> List[Dict]:
-    """Run all 10 detectors + combiner for one (agent, provider).
+    """Run all 13 detectors + combiner for one (agent, provider).
 
-    Detectors 1-5 (Tier 1) are per-provider. Detectors 4, 6a/6b, 8, 9
-    are per-provider too — each respects the (agent, provider) WHERE
-    scope via repository helpers. Detector 10 is the ONE detector that
-    legitimately reads across providers (it scans the full
-    cross_provider_customer_cooccurrences view).
+    Detectors 1-8 are the core MFS detectors (per-provider). Detectors
+    9-13 are Bangladesh-specific unsupervised detectors that map to the
+    five fraud typologies we cannot catch with the core set:
+
+      9.  COUNTERPARTY_CONCENTRATION  — gambling proxies, mules, pass-through
+      10. BEHAVIORAL_DISTANCE         — identity theft, sudden deviation
+      11. MULTI_ACCOUNT_LINKAGE       — multi-accounting, identity rings
+      12. GRAPH_COMMUNITY             — fraud networks, network panic
+      13. POST_FLAG_CHURN             — contagion response after escalation
+
+    Each respects the (agent, provider) WHERE scope via repository
+    helpers. Phase-6: VELOCITY_SPIKE and REPEATED_AMOUNT widen their
+    thresholds by 1.5× when the forecaster has reported
+    RegimeEnum.VOLATILE for this (agent, provider); all other detectors
+    are regime-agnostic by design.
     """
+    # Look up the latest logged regime for this (agent, provider). The
+    # safe default is NORMAL so older code paths keep their behaviour.
+    try:
+        regime_str = repository.latest_regime_for_agent(conn, agent_id, provider_id)
+        regime = RegimeEnum(regime_str) if regime_str else RegimeEnum.NORMAL
+    except (ValueError, KeyError):
+        regime = RegimeEnum.NORMAL
+
     raw_results: List[Dict] = []
+    # ---- Core MFS detectors (Patterns 1-8) ----
     raw_results.extend(
-        anomaly_service.detect_velocity(conn, agent_id, provider_id, now)
+        anomaly_service.detect_velocity(conn, agent_id, provider_id, now, regime)
     )
     raw_results.extend(
-        anomaly_service.detect_repeated_amounts(conn, agent_id, provider_id, now)
-    )
-    raw_results.extend(
-        anomaly_service.detect_structuring(conn, agent_id, provider_id, now)
+        anomaly_service.detect_repeated_amounts(conn, agent_id, provider_id, now, regime)
     )
     raw_results.extend(
         anomaly_service.detect_balance_conflict(conn, agent_id, provider_id, now)
@@ -103,12 +120,8 @@ def _run_all_detectors(
     raw_results.extend(
         anomaly_service.detect_failure_rate(conn, agent_id, provider_id, now)
     )
-    # Phase 4 detectors (4, 6a, 6b, 8, 9, 10)
     raw_results.extend(
         anomaly_service.detect_circular_activity(conn, agent_id, provider_id, now)
-    )
-    raw_results.extend(
-        anomaly_service.detect_odd_hour(conn, agent_id, provider_id, now)
     )
     raw_results.extend(
         anomaly_service.detect_implausible_travel(conn, agent_id, provider_id, now)
@@ -117,8 +130,27 @@ def _run_all_detectors(
     raw_results.extend(
         anomaly_service.detect_ratio_drift(conn, agent_id, provider_id, now)
     )
+    # ---- Bangladesh-specific unsupervised detectors (Patterns 11-15) ----
     raw_results.extend(
-        anomaly_service.detect_cross_provider_timing(conn, agent_id, provider_id, now)
+        anomaly_service.detect_counterparty_concentration(
+            conn, agent_id, provider_id, now
+        )
+    )
+    raw_results.extend(
+        anomaly_service.detect_behavioral_distance(
+            conn, agent_id, provider_id, now
+        )
+    )
+    raw_results.extend(
+        anomaly_service.detect_multi_account_linkage(
+            conn, agent_id, provider_id, now
+        )
+    )
+    raw_results.extend(
+        anomaly_service.detect_graph_community(conn, agent_id, provider_id, now)
+    )
+    raw_results.extend(
+        anomaly_service.detect_post_flag_churn(conn, agent_id, provider_id, now)
     )
     return raw_results
 
@@ -175,6 +207,40 @@ def _build_advisory(anomaly: Anomaly) -> AnomalyAdvisory:
         "cooccurrences": extra.get("cooccurrences", ""),
         "zone": extra.get("last_zone", ""),
         "customer": extra.get("customer_id", ""),
+        # ---- Bangladesh-specific detector template vars ----
+        "subtype": extra.get("subtype", ""),
+        "gini": extra.get("gini_outgoing", ""),
+        "median_respend_minutes": extra.get("median_respend_minutes", ""),
+        "pass_through_count": extra.get("pass_through_counterparty_count", ""),
+        "sigma_max": extra.get("sigma_max", ""),
+        "mean_amount": extra.get("feature_vector_mean", {}).get("amount", ""),
+        "std_amount": extra.get("feature_vector_std", {}).get("amount", ""),
+        "typical_hour": extra.get("feature_vector_mean", {}).get("hour", ""),
+        "cold_start": "yes" if extra.get("cold_start") else "no",
+        "jaccard": extra.get("jaccard", ""),
+        "co_activity": extra.get("co_activity_count", ""),
+        "shared_cp": extra.get("shared_counterparty_count", ""),
+        "community_size": extra.get("community_size", ""),
+        "bridge_fraction": (
+            f"{extra.get('bridge_fraction', 0.0):.0%}"
+            if extra.get("bridge_fraction") is not None
+            else ""
+        ),
+        "internal_degree": extra.get("internal_degree", ""),
+        "external_degree": extra.get("external_degree", ""),
+        "density": extra.get("density", ""),
+        "watched_account": (
+            (extra.get("watched_account", "") or "")[:8] + "…"
+            if extra.get("watched_account")
+            else ""
+        ),
+        "trigger_alert_id": extra.get("trigger_alert_id", ""),
+        "activity_drop_pct": (
+            f"{extra.get('activity_drop_pct', 0.0):.0%}"
+            if extra.get("activity_drop_pct") is not None
+            else ""
+        ),
+        "exit_amount_bdt": extra.get("exit_amount_bdt", ""),
     }
     out = response_map.lookup(
         anomaly.type, anomaly.severity, anomaly.recommendation, vars
@@ -214,7 +280,7 @@ def _run_for_agent(conn, agent_id: str, now: datetime) -> List[Anomaly]:
 @router.get(
     "/{agent_id}",
     response_model=AnomalyListResponse,
-    summary="All 10 detectors across all four provider scopes for one agent.",
+    summary="All 13 detectors across all four provider scopes for one agent.",
 )
 def anomalies_for_agent(
     agent_id: str,
@@ -228,7 +294,7 @@ def anomalies_for_agent(
 @router.get(
     "/{agent_id}/{provider_id}",
     response_model=AnomalyListResponse,
-    summary="All 10 detectors restricted to one provider scope.",
+    summary="All 13 detectors restricted to one provider scope.",
 )
 def anomalies_for_agent_provider(
     agent_id: str,

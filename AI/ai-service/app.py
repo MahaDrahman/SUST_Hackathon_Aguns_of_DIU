@@ -82,13 +82,30 @@ from routers import forecast as forecast_router  # noqa: E402 — placed after a
 from routers import anomalies as anomalies_router  # noqa: E402
 from routers import data_quality as data_quality_router  # noqa: E402
 from routers import narrate as narrate_router  # noqa: E402
+from routers import outcomes as outcomes_router  # noqa: E402 — Phase-7
 from metrics.routers import metrics as metrics_router  # noqa: E402
 
 app.include_router(forecast_router.router)
 app.include_router(anomalies_router.router)
 app.include_router(data_quality_router.router)
 app.include_router(narrate_router.router)
+app.include_router(outcomes_router.router)
 app.include_router(metrics_router.router)
+
+
+# Phase-7: warm the threshold cache once at boot so the first anomaly
+# request doesn't pay the recompute cost. Best-effort — fail-soft if
+# the DB is unreachable at startup.
+try:
+    from services import calibration as _calibration
+
+    _boot = sqlite3.connect(get_db_path())
+    try:
+        _calibration.recompute_thresholds(_boot)
+    finally:
+        _boot.close()
+except Exception as _warmup_err:  # pragma: no cover — non-fatal
+    logger.warning("calibration_warmup_skipped", extra={"err": str(_warmup_err)})
 
 
 @app.post("/forecast/batch", response_model=MultiForecastResponse, tags=["forecast"])

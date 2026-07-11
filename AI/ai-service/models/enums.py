@@ -46,17 +46,22 @@ class FeedStatusEnum(str, Enum):
 
 
 class AnomalyTypeEnum(str, Enum):
+    # ---- Volume / counterparty patterns (kept) ----
     VELOCITY_SPIKE = "VELOCITY_SPIKE"  # Pattern 1
     REPEATED_AMOUNT = "REPEATED_AMOUNT"  # Pattern 2
-    STRUCTURING_PATTERN = "STRUCTURING_PATTERN"  # Pattern 3
-    CIRCULAR_ACTIVITY = "CIRCULAR_ACTIVITY"  # Pattern 4
-    BALANCE_CONFLICT = "BALANCE_CONFLICT"  # Pattern 5
-    ODD_HOUR_ACTIVITY = "ODD_HOUR_ACTIVITY"  # Pattern 6a
-    IMPLAUSIBLE_TRAVEL = "IMPLAUSIBLE_TRAVEL"  # Pattern 6b
-    ABNORMAL_FAILURE_RATE = "ABNORMAL_FAILURE_RATE"  # Pattern 7
-    FAN_IN_PATTERN = "FAN_IN_PATTERN"  # Pattern 8
-    RATIO_DRIFT = "RATIO_DRIFT"  # Pattern 9
-    CROSS_PROVIDER_TIMING = "CROSS_PROVIDER_TIMING"  # Pattern 10
+    CIRCULAR_ACTIVITY = "CIRCULAR_ACTIVITY"  # Pattern 3
+    BALANCE_CONFLICT = "BALANCE_CONFLICT"  # Pattern 4
+    IMPLAUSIBLE_TRAVEL = "IMPLAUSIBLE_TRAVEL"  # Pattern 5
+    ABNORMAL_FAILURE_RATE = "ABNORMAL_FAILURE_RATE"  # Pattern 6
+    FAN_IN_PATTERN = "FAN_IN_PATTERN"  # Pattern 7
+    RATIO_DRIFT = "RATIO_DRIFT"  # Pattern 8
+
+    # ---- Bangladesh-specific unsupervised detectors ----
+    COUNTERPARTY_CONCENTRATION = "COUNTERPARTY_CONCENTRATION"  # Pattern 11 — gambling proxies, mules, layering
+    BEHAVIORAL_DISTANCE = "BEHAVIORAL_DISTANCE"  # Pattern 12 — identity theft, sudden deviation
+    MULTI_ACCOUNT_LINKAGE = "MULTI_ACCOUNT_LINKAGE"  # Pattern 13 — multi-accounting, identity rings
+    GRAPH_COMMUNITY = "GRAPH_COMMUNITY"  # Pattern 14 — fraud networks, network panic
+    POST_FLAG_CHURN = "POST_FLAG_CHURN"  # Pattern 15 — network contagion, mule retirement
 
 
 # The five allowed recommendation values. Each is a soft advisory — no
