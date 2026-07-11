@@ -1,3 +1,11 @@
+# Fardin's Prompts - Session 7
+
+1. "/home/fardin/hackathon.md" — i was having issue on alert system. suppose i had no cash. i wouldve get an alert. then i cash in. then again cash out. but i won't get any error then. can you check the bug in backend and fix
+
+2. i want to store all the alerts in the DB but show only the recent/unseen — is it done in this way? if no then implement it. also, i cash out 90% of cash and i'm seeing: anomaly — Check if agent is still active. Recent transaction data is needed for reliable projection. [open]
+
+3. document the prompts into LLM_History -> fardin.md and commit the changes
+
 # Fardin's Prompts - Session 6
 
 1. What did we do so far?

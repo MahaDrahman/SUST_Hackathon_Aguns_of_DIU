@@ -5,7 +5,7 @@ import {
 	getCashDrawer, upsertCashDrawer,
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
-	getAlerts, createAlert, updateAlertStatus, getAlertHistory, autoGenerateAlerts,
+	getAlerts, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
 	getAgentById, getProjection,
 } from '../schemas';
 
@@ -69,7 +69,17 @@ const setBalance = async (req: express.Request): Promise<object> => {
 const sendTransaction = async (req: express.Request): Promise<object> => {
 	const { agent_id, provider_id, type, amount, account_id } = req.body;
 	if (!agent_id || !provider_id || !type || !amount) throw new BadRequest('agent_id, provider_id, type, amount required');
-	const id = createTransaction(agent_id, provider_id, type, amount, account_id);
+	let id: number;
+	try {
+		id = createTransaction(agent_id, provider_id, type, amount, account_id);
+	} catch (e: any) {
+		// InsufficientBalanceError (or invalid amount) — surface as 400 to the
+		// customer/agent so the alert system doesn't silently swallow overdrafts.
+		if (e && (e.name === 'InsufficientBalanceError' || /amount must be/i.test(e.message || ''))) {
+			throw new BadRequest(e.message);
+		}
+		throw e;
+	}
 	autoGenerateAlerts();
 	return { id };
 };
@@ -86,7 +96,15 @@ const listTransactions = async (req: express.Request): Promise<object> => {
 const listAlerts = async (req: express.Request): Promise<object> => {
 	const status = req.query.status as string | undefined;
 	const agent_id = req.query.agent_id ? parseInt(req.query.agent_id as string) : undefined;
-	return getAlerts(status, agent_id);
+	const unseen = req.query.unseen === 'true' || req.query.unseen === '1';
+	const since = req.query.since as string | undefined;
+	const limitRaw = req.query.limit as string | undefined;
+	const limit = limitRaw ? parseInt(limitRaw) : undefined;
+	return getAlerts(status, agent_id, {
+		unseen,
+		since,
+		limit: Number.isFinite(limit as number) ? (limit as number) : undefined,
+	});
 };
 
 const createNewAlert = async (req: express.Request): Promise<object> => {
@@ -116,6 +134,16 @@ const scanAlerts = async (_req: express.Request): Promise<object> => {
 	return { created: count };
 };
 
+const markAlertSeenHandler = async (req: express.Request): Promise<object> => {
+	const id = parseInt(req.params.id);
+	if (!Number.isFinite(id)) throw new BadRequest('invalid alert id');
+	const actor_role = (req.body && req.body.actor_role) as string | undefined;
+	const actor_name = (req.body && req.body.actor_name) as string | undefined;
+	const result = markAlertSeen(id, actor_role, actor_name);
+	if (result.reason === 'not_found') throw new NotFound('Alert not found');
+	return result;
+};
+
 const getProjectionHandler = async (req: express.Request): Promise<object> => {
 	const agent_id = parseInt(req.params.agentId);
 	const projection = getProjection(agent_id);
@@ -128,7 +156,7 @@ const operationsApi = {
 	getDrawer, setDrawer,
 	listBalances, showLiquidity, listAgentLiquidity, setBalance,
 	sendTransaction, listTransactions,
-	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts,
+	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen: markAlertSeenHandler,
 	getProjection: getProjectionHandler,
 };
 export default operationsApi;

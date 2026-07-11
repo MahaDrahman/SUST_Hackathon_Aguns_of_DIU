@@ -129,6 +129,15 @@ router.post('/alerts/scan', async (req: express.Request, res: express.Response) 
 	}
 });
 
+router.post('/alerts/:id/seen', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.markAlertSeen(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
 // --- Admin-only routes ---
 
 router.post('/providers', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {

@@ -89,6 +89,14 @@ const init = (): void => {
 	try {
 		db.exec(`ALTER TABLE agents ADD COLUMN role TEXT NOT NULL DEFAULT 'agent'`);
 	} catch { /* column may already exist */ }
+	// Alert seen-tracking: marks whether the alert has been viewed. Alerts are
+	// never deleted; the active dashboard just filters `seen = 0` for "unseen".
+	try {
+		db.exec(`ALTER TABLE alerts ADD COLUMN seen INTEGER NOT NULL DEFAULT 0`);
+	} catch { /* column may already exist */ }
+	try {
+		db.exec(`ALTER TABLE alerts ADD COLUMN seen_at TEXT`);
+	} catch { /* column may already exist */ }
 
 	console.log(colors.green(`SQLite database ready at ${DB_PATH}`));
 };

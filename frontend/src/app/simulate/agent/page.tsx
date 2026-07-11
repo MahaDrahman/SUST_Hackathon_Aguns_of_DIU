@@ -10,6 +10,9 @@ export default function AgentDashboard() {
   const [balances, setBalances] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<any[]>([]);
+  const [unseenOnly, setUnseenOnly] = useState(true);
+  const [unseenCount, setUnseenCount] = useState<number>(0);
+  const [totalCount, setTotalCount] = useState<number>(0);
   const [providers, setProviders] = useState<any[]>([]);
   const [projection, setProjection] = useState<any>(null);
   const [editCash, setEditCash] = useState('');
@@ -36,12 +39,23 @@ export default function AgentDashboard() {
     }).catch(() => {});
     api.projection.get(id).then(setProjection).catch(() => {});
     api.transactions.list({ agent_id: String(id) }).then(setTransactions).catch(() => {});
-    api.alerts.list().then(d => setAlerts(d.filter((a: any) => a.agent_id === id))).catch(() => {});
+
+    // Active list: scoped to this agent, filtered by unseen if the toggle is on.
+    const activeParams: Record<string, string> = { agent_id: String(id), limit: '50' };
+    if (unseenOnly) activeParams.unseen = 'true';
+    api.alerts.list(activeParams).then(d => setAlerts(d)).catch(() => {});
+
+    // Counts: total for this agent (cheap, single query, used for the badge).
+    api.alerts.list({ agent_id: String(id), limit: '500' }).then((d: any[]) => {
+      setTotalCount(d.length);
+      setUnseenCount(d.filter(a => !a.seen).length);
+    }).catch(() => {});
   };
 
   useEffect(() => {
     if (selectedId) loadData(selectedId);
-  }, [selectedId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, unseenOnly]);
 
   const updateDrawer = async () => {
     const val = parseFloat(editCash);
@@ -57,6 +71,19 @@ export default function AgentDashboard() {
     await api.balances.set(selectedId, providerId, val);
     addLog(`Updated provider ${providerId} balance to ৳${val}`);
     loadData(selectedId);
+  };
+
+  // Clicking an alert marks it as seen so it disappears from the "unseen" view.
+  // The alert itself is never deleted from the DB; toggle "Show all" to see it.
+  const handleAlertClick = async (a: any) => {
+    if (a.seen) return;
+    try {
+      await api.alerts.markSeen(a.id);
+      addLog(`Marked alert #${a.id} as seen`);
+      loadData(selectedId);
+    } catch (e: any) {
+      addLog(`Failed to mark seen: ${e.message}`);
+    }
   };
 
   const totalCash = drawer ? drawer.physical_cash : 0;
@@ -211,8 +238,26 @@ export default function AgentDashboard() {
 
       {/* Alerts */}
       <div className="bg-white border rounded-xl p-5 shadow-sm mb-6">
-        <div className="flex items-center justify-between mb-3">
-          <h2 className="font-semibold">Alerts ({alerts.length})</h2>
+        <div className="flex items-center justify-between mb-3 gap-3 flex-wrap">
+          <div className="flex items-center gap-3">
+            <h2 className="font-semibold">
+              Alerts
+              <span className="ml-2 text-xs font-normal text-zinc-500">
+                {unseenOnly
+                  ? `${unseenCount} unseen · ${totalCount} total`
+                  : `${totalCount} total`}
+              </span>
+            </h2>
+            <label className="flex items-center gap-1 text-xs text-zinc-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={unseenOnly}
+                onChange={e => setUnseenOnly(e.target.checked)}
+                className="rounded"
+              />
+              Unseen only
+            </label>
+          </div>
           <button
             onClick={async () => {
               try {
@@ -228,17 +273,25 @@ export default function AgentDashboard() {
             Scan for alerts
           </button>
         </div>
-        {alerts.length === 0 && <p className="text-sm text-zinc-400">No alerts</p>}
+        {alerts.length === 0 && <p className="text-sm text-zinc-400">{unseenOnly ? 'No unseen alerts' : 'No alerts'}</p>}
         <div className="space-y-2 max-h-48 overflow-auto">
           {alerts.map((a: any) => (
-            <div key={a.id} className={`text-sm p-3 rounded-lg border-l-4 ${
-              a.severity === 'critical' ? 'border-l-red-500 bg-red-50' :
-              a.severity === 'high' ? 'border-l-orange-500 bg-orange-50' :
-              a.severity === 'medium' ? 'border-l-yellow-500 bg-yellow-50' :
-              'border-l-blue-500 bg-blue-50'
-            }`}>
-              <span className="font-medium">{a.type}</span> — {a.recommended_action || 'No action'}
-              <span className="ml-2 text-xs text-zinc-400">[{a.status}]</span>
+            <div
+              key={a.id}
+              onClick={() => handleAlertClick(a)}
+              className={`text-sm p-3 rounded-lg border-l-4 cursor-pointer hover:opacity-80 transition-opacity ${
+                a.severity === 'critical' ? 'border-l-red-500 bg-red-50' :
+                a.severity === 'high' ? 'border-l-orange-500 bg-orange-50' :
+                a.severity === 'medium' ? 'border-l-yellow-500 bg-yellow-50' :
+                'border-l-blue-500 bg-blue-50'
+              } ${a.seen ? 'opacity-60' : 'ring-1 ring-blue-200'}`}
+              title={a.seen ? 'Seen — click history to review' : 'Click to mark as seen'}
+            >
+              <div className="flex items-center gap-2">
+                {!a.seen && <span className="inline-block w-2 h-2 rounded-full bg-blue-500" aria-label="unseen" />}
+                <span className="font-medium">{a.type}</span> — {a.recommended_action || 'No action'}
+                <span className="ml-auto text-xs text-zinc-400">[{a.status}]</span>
+              </div>
             </div>
           ))}
         </div>
