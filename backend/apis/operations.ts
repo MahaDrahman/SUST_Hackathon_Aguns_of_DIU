@@ -70,6 +70,7 @@ const sendTransaction = async (req: express.Request): Promise<object> => {
 	const { agent_id, provider_id, type, amount, account_id } = req.body;
 	if (!agent_id || !provider_id || !type || !amount) throw new BadRequest('agent_id, provider_id, type, amount required');
 	const id = createTransaction(agent_id, provider_id, type, amount, account_id);
+	autoGenerateAlerts();
 	return { id };
 };
 

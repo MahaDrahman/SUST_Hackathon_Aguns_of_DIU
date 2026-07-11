@@ -120,6 +120,15 @@ router.get('/alerts/:id/history', async (req: express.Request, res: express.Resp
 	}
 });
 
+router.post('/alerts/scan', async (req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.scanAlerts(req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		res.status(400).json({ success: false, error: e.message });
+	}
+});
+
 // --- Admin-only routes ---
 
 router.post('/providers', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {
@@ -134,15 +143,6 @@ router.post('/providers', authenticate, requireAdmin, async (req: express.Reques
 router.post('/alerts', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {
 	try {
 		const result = await controllers.createNewAlert(req);
-		res.json({ success: true, data: result });
-	} catch (e: any) {
-		res.status(400).json({ success: false, error: e.message });
-	}
-});
-
-router.post('/alerts/scan', authenticate, requireAdmin, async (req: express.Request, res: express.Response) => {
-	try {
-		const result = await controllers.scanAlerts(req);
 		res.json({ success: true, data: result });
 	} catch (e: any) {
 		res.status(400).json({ success: false, error: e.message });
