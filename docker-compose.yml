@@ -63,7 +63,7 @@ services:
       DB_PATH: /data/hackathon.db
       AI_SHADOW_DB_PATH: /data/ai_shadow.db
       AI_SERVICE_URL: http://ai-service:8001
-      AI_SERVICE_TIMEOUT_MS: "500"
+      AI_SERVICE_TIMEOUT_MS: "10000"
       secret: dev-only-change-me
       NODE_ENV: production
     volumes:

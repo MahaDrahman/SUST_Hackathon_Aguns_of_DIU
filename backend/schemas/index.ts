@@ -856,7 +856,13 @@ const autoGenerateAlerts = async (): Promise<number> => {
 		for (const sa of staleAlerts) {
 			let stillValid = false;
 			if (sa.type === 'anomaly') {
-				stillValid = proj.data_stale;
+				// AI-driven anomaly alerts are resolved only by an explicit
+				// POST /resolve from a risk_analyst or admin. We do not
+				// auto-resolve them on each scan because the AI may not
+				// re-emit the same anomaly on the next scan (e.g. a 5-min
+				// velocity spike ends after 10 minutes, but the alert
+				// deserves to remain visible to the analyst).
+				stillValid = true;
 			} else if (sa.type === 'liquidity') {
 				if (sa.provider_id === null) {
 					stillValid = proj.shared_cash <= 0 ||

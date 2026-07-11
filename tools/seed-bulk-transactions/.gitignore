@@ -1,0 +1,2 @@
+# Cached responses dropped by the test run; not part of the script.
+*.json

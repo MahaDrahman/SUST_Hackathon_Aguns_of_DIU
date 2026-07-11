@@ -192,9 +192,20 @@ def get_connection() -> Iterator[sqlite3.Connection]:
     """Yield a DB connection for FastAPI ``Depends()``.
 
     Opens from the env-configured path, closes on teardown.
+
+    ``check_same_thread=False`` because FastAPI dispatches sync route
+    handlers on a threadpool; the connection may be opened in one
+    thread and the route body executed in another. SQLite serialises
+    access internally so this is safe for our read-mostly workload
+    (and writes are wrapped in explicit ``with conn:`` transactions
+    by the repository helpers).
     """
     resolved = get_db_path()
-    conn = sqlite3.connect(resolved, detect_types=sqlite3.PARSE_DECLTYPES)
+    conn = sqlite3.connect(
+        resolved,
+        detect_types=sqlite3.PARSE_DECLTYPES,
+        check_same_thread=False,
+    )
     conn.row_factory = sqlite3.Row
     try:
         yield conn
