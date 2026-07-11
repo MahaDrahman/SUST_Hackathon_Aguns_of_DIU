@@ -1,0 +1,113 @@
+# docker-compose.yml — full stack for the multi-provider MFS agent.
+#
+# Three services, all on the same network (`mfsnet`):
+#   ai-service  (FastAPI, port 8001)   — read-only consumer of the shadow DB
+#   backend     (Express, port 8000)   — owns hackathon.db, write-through to
+#                                        the shadow DB, JWT auth
+#   frontend    (Next.js, port 3000)   — UI; rewrites /api/v1/* → backend
+#
+# Startup order:
+#   1. ai-service starts. Reads AI_SERVICE_DB_PATH, finds no shadow DB yet,
+#      warms up empty (the boot-time recompute_thresholds fails soft —
+#      `calibration_warmup_skipped` log line — and the service stays up).
+#   2. backend starts, opens hackathon.db, creates ai_shadow.db alongside
+#      it (initAiShadow), populates the schema, and write-throughs every
+#      new transaction. Now ai-service can serve /forecast and /anomalies.
+#   3. frontend starts last; reaches backend via compose DNS (`backend`).
+#
+# Run:   `docker compose up --build`
+# Stop:  `docker compose down`         (keeps the named volume → DBs persist)
+# Wipe:  `docker compose down -v`      (drop the volume → fresh DBs next up)
+
+services:
+  ai-service:
+    build:
+      context: ./AI/ai-service
+      dockerfile: Dockerfile
+    image: mfs/ai-service:latest
+    container_name: mfs-ai-service
+    restart: unless-stopped
+    ports:
+      - "8001:8001"
+    environment:
+      AI_SERVICE_DB_PATH: /data/ai_shadow.db
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      # Both DBs live in the named volume `mfs-data`. Backend owns it; AI
+      # service is a read-mostly consumer that writes only the calibration
+      # rows (anomaly_outcomes, active_thresholds).
+      - mfs-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=2).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - mfsnet
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: mfs/backend:latest
+    container_name: mfs-backend
+    restart: unless-stopped
+    depends_on:
+      ai-service:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      port: "8000"
+      DB_PATH: /data/hackathon.db
+      AI_SHADOW_DB_PATH: /data/ai_shadow.db
+      AI_SERVICE_URL: http://ai-service:8001
+      AI_SERVICE_TIMEOUT_MS: "500"
+      secret: dev-only-change-me
+      NODE_ENV: production
+    volumes:
+      - mfs-data:/data
+    healthcheck:
+      # /api/v1 is the prefix the frontend uses; backend exposes a 404 on
+      # unknown paths via the error-handler middleware. A 404 still means
+      # the server is up and routing.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/api/v1/ping').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    networks:
+      - mfsnet
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        BACKEND_URL: http://backend:8000
+    image: mfs/frontend:latest
+    container_name: mfs-frontend
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      BACKEND_URL: http://backend:8000
+      NODE_ENV: production
+    networks:
+      - mfsnet
+
+networks:
+  mfsnet:
+    driver: bridge
+    name: mfsnet
+
+volumes:
+  mfs-data:
+    name: mfs-data
+    # SQLite + WAL files. Default driver is `local`, which on Linux is
+    # /var/lib/docker/volumes/mfs-data/_data — survives `docker compose down`.
+    driver: local

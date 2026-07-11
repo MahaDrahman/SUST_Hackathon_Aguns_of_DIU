@@ -1,0 +1,17 @@
+# Backend-specific dockerignore. Inherits from the root-level one when
+# docker compose builds with --build-arg, but docker CLI looks for this
+# file alongside the Dockerfile, so we duplicate the essentials.
+
+node_modules/
+dist/
+*.log
+.DS_Store
+.git/
+.env
+.env.local
+.env.*.local
+
+# Local DB files (containers use the shared /data volume instead)
+*.db
+*.db-shm
+*.db-wal

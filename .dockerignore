@@ -1,0 +1,55 @@
+# Root-level dockerignore — applies to any context that pulls from here.
+# Per-service Dockerfiles override this by having their own .dockerignore
+# next to them.
+
+# VCS
+.git/
+.gitignore
+.githooks/
+
+# Local development tooling
+.cortexkit/
+.slim/
+.puku-cli/
+.ruff_cache/
+
+# Local databases and data (built fresh inside the container)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Editor / OS cruft
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Node / Python build artifacts
+**/node_modules/
+**/__pycache__/
+**/.venv/
+**/dist/
+**/out-tsc/
+**/.next/
+**/build/
+
+# Environment files (real env lives in docker-compose env:)
+.env
+.env.local
+.env.*.local
+
+# Test artifacts that don't need to ship inside images
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+**/.coverage
+**/htmlcov/
+
+# LLM history / prompt logs (developer-facing only)
+LLM History/
+prompts/
+
+# Build outputs we never want inside an image
+**/*.tsbuildinfo

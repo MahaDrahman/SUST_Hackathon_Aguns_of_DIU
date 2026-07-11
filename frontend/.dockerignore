@@ -1,0 +1,14 @@
+# Frontend-specific dockerignore. Mirrors the root but kept next to the
+# Dockerfile so the build context can be the frontend directory alone.
+
+node_modules/
+.next/
+out/
+build/
+dist/
+*.log
+.DS_Store
+.git/
+.env
+.env.local
+.env.*.local

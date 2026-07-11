@@ -1,0 +1,14 @@
+# AI service dockerignore. The existing Dockerfile builds from this
+# directory, so we filter the local cache + test artifacts.
+
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.log
+.DS_Store
+.git/
+.env
+.env.local
