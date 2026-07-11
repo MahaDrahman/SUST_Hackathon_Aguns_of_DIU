@@ -192,7 +192,7 @@ def load_hourly_drain_history(
     """Hourly cash-out drain for (agent, provider).
 
     Returns list of dicts with 'ds' (ISO hour string) and 'y' (float sum),
-    oldest first. Used by the forecaster for Prophet training and prediction.
+    oldest first. Used for hourly-level analysis.
     """
     cur = conn.execute(
         """
@@ -204,13 +204,15 @@ def load_hourly_drain_history(
           AND provider_id = ?
           AND type = 'cash_out'
           AND status = 'success'
-          AND ts >= datetime('now', ?)
         GROUP BY ds
-        ORDER BY ds ASC
+        ORDER BY ds DESC
+        LIMIT ?
         """,
-        (agent_id, provider_id, f"-{hours} hours"),
+        (agent_id, provider_id, hours),
     )
-    return [dict(row) for row in cur.fetchall()]
+    rows = [dict(row) for row in cur.fetchall()]
+    rows.reverse()  # oldest first
+    return rows
 
 
 def load_daily_drain_history(
@@ -222,7 +224,7 @@ def load_daily_drain_history(
     """Daily cash-out drain for (agent, provider).
 
     Returns list of dicts with 'ds' (ISO date string) and 'y' (float sum),
-    oldest first. Used by the forecaster for daily-level EWMA and Prophet.
+    oldest first. Used by the forecaster for daily-level EWMA.
     """
     cur = conn.execute(
         """
@@ -234,10 +236,10 @@ def load_daily_drain_history(
           AND provider_id = ?
           AND type = 'cash_out'
           AND status = 'success'
-          AND ts >= datetime('now', ?)
         GROUP BY ds
         ORDER BY ds ASC
+        LIMIT ?
         """,
-        (agent_id, provider_id, f"-{days} days"),
+        (agent_id, provider_id, days),
     )
     return [dict(row) for row in cur.fetchall()]

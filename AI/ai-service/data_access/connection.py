@@ -10,7 +10,7 @@ Two safety properties:
 import os
 import sqlite3
 from pathlib import Path
-from typing import Iterator, Optional, overload
+from typing import Iterator, Optional
 
 
 DB_PATH_ENV = "AI_SERVICE_DB_PATH"
@@ -67,32 +67,27 @@ def create_db(db_path: str) -> None:
     conn.close()
 
 
-@overload
-def get_connection(db_path: str) -> sqlite3.Connection:  # type: ignore[misc]
-    ...
+def open_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
+    """Open a direct SQLite connection.
 
-
-@overload
-def get_connection(db_path: None = None) -> Iterator[sqlite3.Connection]:  # type: ignore[misc]
-    ...
-
-
-def get_connection(
-    db_path: Optional[str] = None,
-) -> sqlite3.Connection | Iterator[sqlite3.Connection]:
-    """Get a DB connection, optionally at a specific path.
-
-    * With *no* argument (FastAPI ``Depends`` mode): yields a connection
-      from the env-configured path, closes it on teardown.
-    * With a ``db_path`` argument (script mode): returns a plain connection
-      directly for standalone use.
+    Use this in scripts, tests, and any non-FastAPI context.
+    Caller is responsible for closing the connection.
     """
     resolved = db_path if db_path is not None else get_db_path()
     conn = sqlite3.connect(resolved, detect_types=sqlite3.PARSE_DECLTYPES)
     conn.row_factory = sqlite3.Row
-    if db_path is not None:
-        return conn  # direct usage in scripts
+    return conn
+
+
+def get_connection() -> Iterator[sqlite3.Connection]:
+    """Yield a DB connection for FastAPI ``Depends()``.
+
+    Opens from the env-configured path, closes on teardown.
+    """
+    resolved = get_db_path()
+    conn = sqlite3.connect(resolved, detect_types=sqlite3.PARSE_DECLTYPES)
+    conn.row_factory = sqlite3.Row
     try:
-        yield conn  # FastAPI Depends usage
+        yield conn
     finally:
         conn.close()
