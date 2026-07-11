@@ -32,6 +32,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     { key: 'providers', label: 'Providers', href: '/admin/providers' },
     { key: 'transactions', label: 'Transactions', href: '/admin/transactions' },
     { key: 'alerts', label: 'Alerts', href: '/admin/alerts' },
+    { key: 'calibration', label: 'Calibration', href: '/admin/calibration' },
   ];
 
   return (

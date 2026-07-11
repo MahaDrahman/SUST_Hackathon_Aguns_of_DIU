@@ -10,6 +10,10 @@ async function request(path: string, opts?: RequestInit) {
   return json.data;
 }
 
+// Re-export the AnomalyType union so consumers can type their props
+// without having to import from two places.
+export type { AnomalyType } from './anomaly-types';
+
 export const api = {
   stakeholders: {
     list: () => request('/stakeholders'),
@@ -52,5 +56,19 @@ export const api = {
     history: (id: number) => request(`/operations/alerts/${id}/history`),
     scan: () => request('/operations/alerts/scan', { method: 'POST' }),
     markSeen: (id: number) => request(`/operations/alerts/${id}/seen`, { method: 'POST' }),
+    // Phase-7: outcome resolution. POSTs the analyst's decision
+    // (confirmed / false_positive / inconclusive) to the backend; the
+    // audit row is the source of truth and AI forwarding is
+    // fire-and-forget.
+    resolve: (id: number, outcome: 'confirmed' | 'false_positive' | 'inconclusive', note?: string) =>
+      request(`/operations/alerts/${id}/resolve`, {
+        method: 'POST',
+        body: JSON.stringify({ outcome, note }),
+      }),
+  },
+  // Phase-7: auto-calibration dashboard. Backend proxies the AI
+  // service's /metrics/auto-calibration endpoint here. Read-only.
+  calibration: {
+    get: () => request('/operations/calibration'),
   },
 };

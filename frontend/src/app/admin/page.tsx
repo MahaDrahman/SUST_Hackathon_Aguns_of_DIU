@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useAuth } from '@/lib/auth-context';
+import { AnomalyBadge } from '@/components/anomaly-badge';
 
 interface Stakeholder {
   role: string;
@@ -167,8 +168,10 @@ export default function AdminDashboard() {
                 a.severity === 'high' ? 'border-l-orange-500 bg-orange-50' :
                 'border-l-yellow-500 bg-yellow-50'
               }`}>
-                <span className="font-medium capitalize">{a.type}</span>
-                <span className="ml-2 text-xs text-zinc-400">[{a.status}]</span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <AnomalyBadge type={a.type} />
+                  <span className="ml-auto text-xs text-zinc-400">[{a.status}]</span>
+                </div>
                 <p className="text-xs text-zinc-500 mt-1">{a.recommended_action}</p>
               </div>
             ))}

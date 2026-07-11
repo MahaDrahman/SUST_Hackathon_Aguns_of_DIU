@@ -2,6 +2,15 @@
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
+import {
+  ANOMALY_TYPE_ORDER,
+  type AnomalyType,
+} from '@/lib/anomaly-types';
+import {
+  AnomalyBadge,
+  AnomalyChip,
+  AnomalyDetailPanel,
+} from '@/components/anomaly-badge';
 
 export default function AgentDashboard() {
   const [stakeholders, setStakeholders] = useState<any[]>([]);
@@ -18,6 +27,38 @@ export default function AgentDashboard() {
   const [editCash, setEditCash] = useState('');
   const [editBalance, setEditBalance] = useState<Record<string, string>>({});
   const [log, setLog] = useState<string[]>([]);
+
+  // Anomaly-type filter chips. Hidden types stay visible in counts but
+  // don't appear in the list. State persists per-user via localStorage so
+  // a risk_analyst's filter selection survives a refresh.
+  const [hiddenTypes, setHiddenTypes] = useState<Set<string>>(() => {
+    if (typeof window === 'undefined') return new Set();
+    try {
+      const raw = window.localStorage.getItem('agent:hiddenTypes');
+      return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleType = (t: string) => {
+    setHiddenTypes(prev => {
+      const next = new Set(prev);
+      if (next.has(t)) next.delete(t);
+      else next.add(t);
+      try {
+        window.localStorage.setItem(
+          'agent:hiddenTypes',
+          JSON.stringify([...next]),
+        );
+      } catch {
+        /* localStorage may be disabled (private mode) — non-fatal */
+      }
+      return next;
+    });
+  };
+
+  // The selected alert drives the detail panel below the list.
+  const [selectedAlert, setSelectedAlert] = useState<any | null>(null);
 
   const addLog = (msg: string) => setLog(prev => [msg, ...prev].slice(0, 20));
 
@@ -273,28 +314,77 @@ export default function AgentDashboard() {
             Scan for alerts
           </button>
         </div>
+
+        {/* Filter chip row — click a chip to toggle whether alerts of
+            that type are shown. Counts include the full set (chip is grey
+            when its count is zero). */}
+        <div className="flex flex-wrap gap-1.5 mb-3">
+          {ANOMALY_TYPE_ORDER.map(t => {
+            const count = alerts.filter(a => a.type === t).length;
+            return (
+              <AnomalyChip
+                key={t}
+                type={t}
+                count={count}
+                active={!hiddenTypes.has(t)}
+                onToggle={() => toggleType(t)}
+              />
+            );
+          })}
+        </div>
+
         {alerts.length === 0 && <p className="text-sm text-zinc-400">{unseenOnly ? 'No unseen alerts' : 'No alerts'}</p>}
         <div className="space-y-2 max-h-48 overflow-auto">
-          {alerts.map((a: any) => (
-            <div
-              key={a.id}
-              onClick={() => handleAlertClick(a)}
-              className={`text-sm p-3 rounded-lg border-l-4 cursor-pointer hover:opacity-80 transition-opacity ${
-                a.severity === 'critical' ? 'border-l-red-500 bg-red-50' :
-                a.severity === 'high' ? 'border-l-orange-500 bg-orange-50' :
-                a.severity === 'medium' ? 'border-l-yellow-500 bg-yellow-50' :
-                'border-l-blue-500 bg-blue-50'
-              } ${a.seen ? 'opacity-60' : 'ring-1 ring-blue-200'}`}
-              title={a.seen ? 'Seen — click history to review' : 'Click to mark as seen'}
-            >
-              <div className="flex items-center gap-2">
-                {!a.seen && <span className="inline-block w-2 h-2 rounded-full bg-blue-500" aria-label="unseen" />}
-                <span className="font-medium">{a.type}</span> — {a.recommended_action || 'No action'}
-                <span className="ml-auto text-xs text-zinc-400">[{a.status}]</span>
+          {alerts
+            .filter((a: any) => !hiddenTypes.has(a.type))
+            .map((a: any) => (
+              <div
+                key={a.id}
+                onClick={() => {
+                  setSelectedAlert(a);
+                  handleAlertClick(a);
+                }}
+                className={`text-sm p-3 rounded-lg border-l-4 cursor-pointer hover:opacity-80 transition-opacity ${
+                  a.severity === 'critical' ? 'border-l-red-500 bg-red-50' :
+                  a.severity === 'high' ? 'border-l-orange-500 bg-orange-50' :
+                  a.severity === 'medium' ? 'border-l-yellow-500 bg-yellow-50' :
+                  'border-l-blue-500 bg-blue-50'
+                } ${a.seen ? 'opacity-60' : 'ring-1 ring-blue-200'} ${
+                  selectedAlert?.id === a.id ? 'ring-2 ring-blue-500' : ''
+                }`}
+                title={a.seen ? 'Seen — click history to review' : 'Click to mark as seen'}
+              >
+                <div className="flex items-center gap-2">
+                  {!a.seen && <span className="inline-block w-2 h-2 rounded-full bg-blue-500" aria-label="unseen" />}
+                  <AnomalyBadge type={a.type} />
+                  <span className="text-zinc-700"> — {a.recommended_action || 'No action'}</span>
+                  <span className="ml-auto text-xs text-zinc-400">[{a.status}]</span>
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
         </div>
+
+        {/* Selected-alert detail panel — shows the friendly description
+            plus any evidence.extra keys (e.g. shared_device_hash,
+            cache_hit, threshold_multiplier) with human labels. */}
+        {selectedAlert && (
+          <div className="mt-4">
+            <AnomalyDetailPanel
+              type={selectedAlert.type}
+              evidenceExtra={(() => {
+                try {
+                  return selectedAlert.evidence_json
+                    ? JSON.parse(selectedAlert.evidence_json)
+                    : null;
+                } catch {
+                  return null;
+                }
+              })()}
+              severity={selectedAlert.severity}
+              recommendedAction={selectedAlert.recommended_action}
+            />
+          </div>
+        )}
       </div>
 
       {/* Transactions & Log */}
