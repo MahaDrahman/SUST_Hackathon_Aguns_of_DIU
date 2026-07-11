@@ -1,6 +1,16 @@
 import { init, getDb } from './index';
 import colors from 'colors';
 import bc from 'bcrypt';
+import crypto from 'node:crypto';
+
+// Deterministic device_hash fallback. In production this comes from the
+// MFS mobile app; until then the seed/sync path derives one from account_id
+// so the MULTI_ACCOUNT_LINKAGE detector has a stable, reproducible signal.
+const deriveDeviceHash = (accountId: string | null | undefined): string =>
+	crypto
+		.createHash('sha256')
+		.update(`${accountId ?? 'unknown'}|device_v1`)
+		.digest('hex');
 
 const seed = async () => {
 	init();
@@ -58,21 +68,26 @@ const seed = async () => {
 	insertBal.run(10, 3, 8000);
 
 	// Sample transactions for Agent Rahman (id=2)
-	const insertTx = db.prepare('INSERT INTO transactions (agent_id, provider_id, type, amount, account_id, created_at) VALUES (?, ?, ?, ?, ?, ?)');
+	const insertTx = db.prepare('INSERT INTO transactions (agent_id, provider_id, type, amount, account_id, device_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
 	const now = new Date();
 	for (let i = 0; i < 20; i++) {
 		const t = new Date(now.getTime() - i * 60000);
 		const ts = t.toISOString().replace('T', ' ').substring(0, 19);
 		// Mix of cash_out for bkash (most recent pressure)
+		let accountId: string;
 		if (i < 5) {
 			// Recent repeated bkash cash-outs (simulating anomaly)
-			insertTx.run(2, 1, 'cash_out', 5000, 'ACC001', ts);
+			accountId = 'ACC001';
+			insertTx.run(2, 1, 'cash_out', 5000, accountId, deriveDeviceHash(accountId), ts);
 		} else if (i < 10) {
-			insertTx.run(2, 1, 'cash_out', 2000 + Math.floor(Math.random() * 3000), 'ACC00' + (i % 3 + 2), ts);
+			accountId = 'ACC00' + (i % 3 + 2);
+			insertTx.run(2, 1, 'cash_out', 2000 + Math.floor(Math.random() * 3000), accountId, deriveDeviceHash(accountId), ts);
 		} else if (i < 15) {
-			insertTx.run(2, 2, 'cash_out', 1000 + Math.floor(Math.random() * 1000), 'ACC010', ts);
+			accountId = 'ACC010';
+			insertTx.run(2, 2, 'cash_out', 1000 + Math.floor(Math.random() * 1000), accountId, deriveDeviceHash(accountId), ts);
 		} else {
-			insertTx.run(2, 1, 'cash_in', 5000 + Math.floor(Math.random() * 5000), 'ACC020', ts);
+			accountId = 'ACC020';
+			insertTx.run(2, 1, 'cash_in', 5000 + Math.floor(Math.random() * 5000), accountId, deriveDeviceHash(accountId), ts);
 		}
 	}
 

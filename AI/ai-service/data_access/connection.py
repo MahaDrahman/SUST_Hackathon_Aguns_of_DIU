@@ -35,7 +35,12 @@ CREATE TABLE IF NOT EXISTS transactions (
     sender_id      TEXT,
     receiver_id    TEXT,
     zone_id        TEXT,
-    customer_id    TEXT
+    customer_id    TEXT,
+    -- Phase 5: device fingerprint. Nullable; populate via
+    -- sha256(account_hash + '|device_v1') in the sync layer when missing.
+    -- Used by Pattern 13 (MULTI_ACCOUNT_LINKAGE) to upgrade linkage
+    -- evidence from Jaccard+co-activity to exact device match.
+    device_hash    TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_tx_agent_provider_ts
     ON transactions(agent_id, provider_id, ts);
@@ -45,6 +50,8 @@ CREATE INDEX IF NOT EXISTS ix_tx_customer_ts
     ON transactions(customer_id, ts);
 CREATE INDEX IF NOT EXISTS ix_tx_zone_ts
     ON transactions(zone_id, ts);
+CREATE INDEX IF NOT EXISTS ix_tx_device_hash
+    ON transactions(device_hash) WHERE device_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS balances (
     agent_id       TEXT NOT NULL,
     provider_id    TEXT NOT NULL,
@@ -64,6 +71,74 @@ CREATE TABLE IF NOT EXISTS alerts (
     type           TEXT NOT NULL,
     severity       TEXT NOT NULL,
     ts             TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS behavioral_features (
+    -- Per (agent, provider) rolling feature cache used by the
+    -- BEHAVIORAL_DISTANCE detector (Pattern 11 in the redesigned set).
+    -- Refreshed on demand from the trailing 30 days of transactions;
+    -- the cache is the baseline against which the last 24h of activity
+    -- is scored. Cold-start fallback (sample_size < 30) substitutes
+    -- cross-agent population statistics from the live transactions.
+    agent_id                       TEXT NOT NULL,
+    provider_id                    TEXT NOT NULL,
+    as_of_date                     TEXT NOT NULL,
+    mean_amount                    REAL NOT NULL,
+    std_amount                     REAL NOT NULL,
+    mean_hour                      REAL NOT NULL,
+    std_hour                       REAL NOT NULL,
+    weekday_mix                    TEXT NOT NULL,   -- JSON: {0..6: float}
+    counterparty_concentration    REAL NOT NULL,    -- 0.0-1.0 Gini-ish
+    sample_size                    INTEGER NOT NULL,
+    computed_at                    TEXT NOT NULL,
+    PRIMARY KEY (agent_id, provider_id, as_of_date)
+);
+CREATE INDEX IF NOT EXISTS ix_behavioral_agent_provider
+    ON behavioral_features(agent_id, provider_id);
+CREATE TABLE IF NOT EXISTS regime_log (
+    -- Phase-6: appended every time compute_regime() runs. Used by
+    -- detectors 1 (velocity) and 2 (repeated amounts) to widen
+    -- thresholds under VOLATILE. The detector-side default remains
+    -- NORMAL when the log is empty.
+    agent_id    TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    regime      TEXT NOT NULL,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, provider_id, computed_at)
+);
+CREATE INDEX IF NOT EXISTS ix_regime_log_agent_provider
+    ON regime_log(agent_id, provider_id);
+CREATE TABLE IF NOT EXISTS anomaly_outcomes (
+    -- Phase-7 (adaptive thresholds): one row per resolved AI anomaly.
+    -- Populated by routers/outcomes.py (POST /outcomes) when the
+    -- backend forwards an analyst's confirmed/false_positive/inconclusive
+    -- decision. Read by services/calibration.py to recompute per-detector
+    -- threshold multipliers. PRIMARY KEY on anomaly_id is the natural
+    -- key — the same anomaly may be resolved multiple times; only the
+    -- most recent outcome is retained.
+    anomaly_id   TEXT PRIMARY KEY,
+    outcome      TEXT NOT NULL CHECK(outcome IN
+                  ('confirmed', 'false_positive', 'inconclusive')),
+    decided_by   TEXT,
+    decided_at   TEXT NOT NULL,
+    agent_id     TEXT,
+    provider_id  TEXT,
+    ai_type      TEXT,
+    ai_score     REAL,
+    ai_version   TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_outcomes_ai_type
+    ON anomaly_outcomes(ai_type, outcome);
+CREATE INDEX IF NOT EXISTS ix_outcomes_decided_at
+    ON anomaly_outcomes(decided_at);
+CREATE TABLE IF NOT EXISTS active_thresholds (
+    -- Phase-7 (adaptive thresholds): one row per detector carrying the
+    -- current multiplier (1.0 = baseline; >1.0 = tighter; <1.0 = looser).
+    -- The in-memory cache in services/anomaly.py reads this on a 5-min
+    -- TTL. Multipliers are clamped to [0.5, 2.0] when written.
+    detector_name TEXT PRIMARY KEY,
+    multiplier    REAL NOT NULL,
+    sample_size   INTEGER NOT NULL,
+    computed_at   TEXT NOT NULL
 );
 """
 
@@ -89,6 +164,8 @@ def create_db(db_path: str) -> None:
         "ALTER TABLE transactions ADD COLUMN receiver_id TEXT",
         "ALTER TABLE transactions ADD COLUMN zone_id TEXT",
         "ALTER TABLE transactions ADD COLUMN customer_id TEXT",
+        # Phase-5: device_hash for multi-accounting detection.
+        "ALTER TABLE transactions ADD COLUMN device_hash TEXT",
     ):
         try:
             conn.execute(col_ddl)

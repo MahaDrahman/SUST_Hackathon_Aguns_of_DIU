@@ -1,5 +1,19 @@
 import { getDb } from '../db';
 import { syncTransactionToShadow } from '../apis/ai-shadow';
+import crypto from 'node:crypto';
+
+// Deterministic device_hash fallback when callers don't supply one. The
+// production MFS mobile app will eventually send real device fingerprints;
+// until then this fallback gives the AI service's MULTI_ACCOUNT_LINKAGE
+// detector a stable, reproducible signal across the demo seed + first-boot
+// backfill + per-tx sync paths. STABLE: do not change the version string
+// once deployed — changing it invalidates downstream hash matches.
+function deriveDeviceHash(accountId: string | null | undefined): string {
+	return crypto
+		.createHash('sha256')
+		.update(`${accountId ?? 'unknown'}|device_v1`)
+		.digest('hex');
+}
 import { aiClient, providerNameToId } from '../apis/ai-client';
 import { isDegraded } from '../middlewares/degraded-mode';
 
@@ -293,7 +307,7 @@ class InsufficientBalanceError extends Error {
 	}
 }
 
-const createTransaction = (agent_id: number, provider_id: number, type: 'cash_in' | 'cash_out', amount: number, account_id?: string) => {
+const createTransaction = (agent_id: number, provider_id: number, type: 'cash_in' | 'cash_out', amount: number, account_id?: string, device_hash?: string | null) => {
 	if (amount <= 0 || !isFinite(amount)) {
 		throw new InsufficientBalanceError('Transaction amount must be a positive number');
 	}
@@ -301,8 +315,8 @@ const createTransaction = (agent_id: number, provider_id: number, type: 'cash_in
 	const db = getDb();
 
 	const insertTx = db.prepare(`
-		INSERT INTO transactions (agent_id, provider_id, type, amount, account_id)
-		VALUES (?, ?, ?, ?, ?)
+		INSERT INTO transactions (agent_id, provider_id, type, amount, account_id, device_hash)
+		VALUES (?, ?, ?, ?, ?, ?)
 	`);
 	const upsertDrawer = db.prepare(`
 		INSERT INTO cash_drawer (agent_id, physical_cash)
@@ -343,13 +357,18 @@ const createTransaction = (agent_id: number, provider_id: number, type: 'cash_in
 			}
 		}
 
-		const r = insertTx.run(agent_id, provider_id, type, amount, account_id || null);
+		const r = insertTx.run(agent_id, provider_id, type, amount, account_id || null, device_hash ?? null);
 		upsertDrawer.run(agent_id, delta, delta);
 		upsertBalance.run(agent_id, provider_id, delta, delta);
 		return r.lastInsertRowid as number;
 	});
 
 	const newId = doTx();
+
+	// Derive the persisted device_hash if the caller didn't supply one so
+	// the AI service's MULTI_ACCOUNT_LINKAGE detector always has a stable
+	// device signal — even on the legacy test paths that skip the route.
+	const effectiveDeviceHash = device_hash ?? deriveDeviceHash(account_id);
 
 	// Bridge to AI service: mirror the new transaction row into the shadow DB
 	// (translated schema) and notify the AI's EWMA forecaster so its in-process
@@ -366,6 +385,7 @@ const createTransaction = (agent_id: number, provider_id: number, type: 'cash_in
 			account_id: account_id ?? null,
 			status: 'completed',
 			created_at: createdAt,
+			device_hash: effectiveDeviceHash,
 		});
 		aiClient.ingestTransaction({
 			agent_id,
@@ -402,7 +422,23 @@ const getAlerts = (
 	opts?: { unseen?: boolean; since?: string; limit?: number }
 ) => {
 	const db = getDb();
-	let sql = `SELECT a.*, ag.name AS agent_name FROM alerts a JOIN agents ag ON a.agent_id = ag.id`;
+	// Phase-7: LEFT JOIN alert_history for the most-recent resolve_* row
+	// so the listing endpoint can render a latest_outcome badge without a
+	// second round-trip. Subquery filters to resolve_ actions then strips
+	// the prefix so the API surface is the bare outcome enum.
+	let sql = `
+		SELECT
+			a.*,
+			ag.name AS agent_name,
+			(
+				SELECT REPLACE(ah.action, 'resolve_', '')
+				  FROM alert_history ah
+				 WHERE ah.alert_id = a.id AND ah.action LIKE 'resolve_%'
+				 ORDER BY ah.created_at DESC LIMIT 1
+			) AS latest_outcome
+		  FROM alerts a
+		  JOIN agents ag ON a.agent_id = ag.id
+	`;
 	const wheres: string[] = [];
 	const vals: any[] = [];
 	if (status) { wheres.push('a.status = ?'); vals.push(status); }
@@ -468,6 +504,79 @@ const getAlertHistory = (alert_id: number) => {
 };
 
 /**
+ * Resolve an alert with a specific outcome (confirmed / false_positive /
+ * inconclusive). Mirrors `markAlertSeen`'s audit-trail pattern: the alert
+ * row's status flips to 'resolved' and a single ``alert_history`` row is
+ * inserted with the outcome-encoded action string.
+ *
+ * The action values follow the existing free-form string pattern in the
+ * audit log; the AI service reads them via the
+ * `evidence_json.ai_anomaly_id` lookup (see ``ai_anomaly_id_lookup``) and
+ * converts them into the closed-loop calibration signal.
+ *
+ * Idempotent at the alert level (always sets status='resolved' and updates
+ * updated_at), but the audit row IS inserted on every call so analysts can
+ * see who decided what when. Re-resolution with a different outcome
+ * records the latest decision.
+ */
+const resolveAlertWithOutcome = (
+	id: number,
+	outcome: 'confirmed' | 'false_positive' | 'inconclusive',
+	note?: string,
+	actor_role?: string,
+	actor_name?: string,
+) => {
+	const db = getDb();
+	const existing = db.prepare('SELECT id FROM alerts WHERE id = ?').get(id) as { id: number } | undefined;
+	if (!existing) return { changed: false, reason: 'not_found' as const };
+	db.prepare(`UPDATE alerts SET status = 'resolved', updated_at = datetime('now') WHERE id = ?`).run(id);
+	db.prepare(`
+		INSERT INTO alert_history (alert_id, action, actor_role, actor_name, note)
+		VALUES (?, ?, ?, ?, ?)
+	`).run(id, `resolve_${outcome}`, actor_role || null, actor_name || null, note || null);
+	return { changed: true, reason: 'resolved' as const, outcome };
+};
+
+/**
+ * Look up the AI anomaly_id stored inside an alert's evidence_json.
+ * Returns undefined when the alert has no evidence_json or the
+ * ai_anomaly_id field is missing.
+ *
+ * Used by the resolve controller to forward the outcome to the AI
+ * service's POST /outcomes endpoint (fire-and-forget).
+ */
+const ai_anomaly_id_lookup = (id: number): string | undefined => {
+	const db = getDb();
+	const row = db.prepare('SELECT evidence_json FROM alerts WHERE id = ?').get(id) as { evidence_json: string | null } | undefined;
+	if (!row || !row.evidence_json) return undefined;
+	try {
+		const evidence = JSON.parse(row.evidence_json);
+		return evidence?.ai_anomaly_id;
+	} catch {
+		return undefined;
+	}
+};
+
+/**
+ * Fetch the latest outcome-action for an alert (so the listing endpoint
+ * can render a 'latest_outcome' badge next to the status pill).
+ *
+ * Returns null when the alert has no resolution row yet. The query is
+ * the inverse of ``getAlertHistory``: only the most recent action whose
+ * name starts with ``resolve_``.
+ */
+const latestOutcomeForAlert = (id: number): string | null => {
+	const db = getDb();
+	const row = db.prepare(`
+		SELECT action FROM alert_history
+		 WHERE alert_id = ? AND action LIKE 'resolve_%'
+		 ORDER BY created_at DESC LIMIT 1
+	`).get(id) as { action: string } | undefined;
+	if (!row) return null;
+	return row.action.replace(/^resolve_/, '');
+};
+
+/**
  * Anomaly type → backend Alert.type mapping. Most AI anomaly types roll
  * up to backend's 'anomaly' bucket. Domain-specific exceptions:
  *   - BALANCE_CONFLICT → 'data_issue' (it's a data-quality concern)
@@ -475,15 +584,17 @@ const getAlertHistory = (alert_id: number) => {
 const ANOMALY_TO_BACKEND_TYPE: Record<string, 'anomaly' | 'data_issue'> = {
 	VELOCITY_SPIKE: 'anomaly',
 	REPEATED_AMOUNT: 'anomaly',
-	STRUCTURING_PATTERN: 'anomaly',
 	CIRCULAR_ACTIVITY: 'anomaly',
 	BALANCE_CONFLICT: 'data_issue',
-	ODD_HOUR_ACTIVITY: 'anomaly',
 	IMPLAUSIBLE_TRAVEL: 'anomaly',
 	ABNORMAL_FAILURE_RATE: 'anomaly',
 	FAN_IN_PATTERN: 'anomaly',
 	RATIO_DRIFT: 'anomaly',
-	CROSS_PROVIDER_TIMING: 'anomaly',
+	COUNTERPARTY_CONCENTRATION: 'anomaly',
+	BEHAVIORAL_DISTANCE: 'anomaly',
+	MULTI_ACCOUNT_LINKAGE: 'anomaly',
+	GRAPH_COMMUNITY: 'anomaly',
+	POST_FLAG_CHURN: 'anomaly',
 };
 
 const AI_SEVERITY_MAP: Record<string, 'low' | 'medium' | 'high' | 'critical'> = {
@@ -506,10 +617,13 @@ function ownerRoleFor(anomalyType: string): string {
 			return 'area_manager';
 		case 'ABNORMAL_FAILURE_RATE':
 			return 'central_ops';
-		case 'STRUCTURING_PATTERN':
 		case 'CIRCULAR_ACTIVITY':
 		case 'FAN_IN_PATTERN':
-		case 'CROSS_PROVIDER_TIMING':
+		case 'COUNTERPARTY_CONCENTRATION':
+		case 'BEHAVIORAL_DISTANCE':
+		case 'MULTI_ACCOUNT_LINKAGE':
+		case 'GRAPH_COMMUNITY':
+		case 'POST_FLAG_CHURN':
 			return 'risk_analyst';
 		default:
 			return 'risk_analyst';
@@ -1058,5 +1172,6 @@ export {
 	getProviderBalances, getLiquidity, getAllAgentLiquidity, upsertProviderBalance,
 	createTransaction, getTransactions,
 	getAlerts, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
+	resolveAlertWithOutcome, ai_anomaly_id_lookup, latestOutcomeForAlert,
 	getProjection,
 };

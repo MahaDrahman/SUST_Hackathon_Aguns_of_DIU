@@ -25,12 +25,14 @@ CREATE TABLE transactions (
     sender_id      TEXT,                    -- Phase 4 (Pattern 4/8/10)
     receiver_id    TEXT,                    -- Phase 4 (Pattern 4)
     zone_id        TEXT,                    -- Phase 4 (Pattern 6)
-    customer_id    TEXT                     -- Phase 4 (Pattern 10)
+    customer_id    TEXT,                    -- Phase 4 (Pattern 10)
+    device_hash    TEXT                     -- Phase 5 (Pattern 13 device-match)
 );
 CREATE INDEX ix_tx_agent_provider_ts ON transactions(agent_id, provider_id, ts);
 CREATE INDEX ix_tx_sender_receiver ON transactions(sender_id, receiver_id);
 CREATE INDEX ix_tx_customer_ts ON transactions(customer_id, ts);
 CREATE INDEX ix_tx_zone_ts ON transactions(zone_id, ts);
+CREATE INDEX ix_tx_device_hash ON transactions(device_hash);
 
 CREATE TABLE balances (
     agent_id        TEXT NOT NULL,
@@ -53,6 +55,52 @@ CREATE TABLE alerts (
     type        TEXT NOT NULL,
     severity    TEXT NOT NULL,
     ts          TEXT NOT NULL
+);
+
+CREATE TABLE behavioral_features (
+    -- Used by Detector 12 (BEHAVIORAL_DISTANCE) as a read-through cache.
+    agent_id      TEXT NOT NULL,
+    provider_id   TEXT NOT NULL,
+    as_of_date    TEXT NOT NULL,
+    mean_amount   REAL NOT NULL,
+    std_amount    REAL NOT NULL,
+    mean_hour     REAL NOT NULL,
+    std_hour      REAL NOT NULL,
+    weekday_mix   TEXT NOT NULL,
+    counterparty_concentration REAL NOT NULL,
+    sample_size   INTEGER NOT NULL,
+    computed_at   TEXT NOT NULL,
+    PRIMARY KEY (agent_id, provider_id, as_of_date)
+);
+
+CREATE TABLE regime_log (
+    -- Phase-6: appended every time compute_regime() runs. Used by
+    -- detector 1 (velocity) and detector 2 (repeated amounts) to widen
+    -- thresholds under VOLATILE. The detector-side default remains
+    -- NORMAL when the log is empty.
+    agent_id    TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    regime      TEXT NOT NULL,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, provider_id, computed_at)
+);
+CREATE INDEX ix_regime_log_agent_provider ON regime_log(agent_id, provider_id);
+CREATE TABLE anomaly_outcomes (
+    anomaly_id   TEXT PRIMARY KEY,
+    outcome      TEXT NOT NULL,
+    decided_by   TEXT,
+    decided_at   TEXT NOT NULL,
+    agent_id     TEXT,
+    provider_id  TEXT,
+    ai_type      TEXT,
+    ai_score     REAL,
+    ai_version   TEXT
+);
+CREATE TABLE active_thresholds (
+    detector_name TEXT PRIMARY KEY,
+    multiplier    REAL NOT NULL,
+    sample_size   INTEGER NOT NULL,
+    computed_at   TEXT NOT NULL
 );
 """
 
@@ -92,6 +140,47 @@ def _isolate_metrics_cache():
                 f.unlink()
             shutil.copytree(backup_dir, cache_dir, dirs_exist_ok=True)
             shutil.rmtree(backup_dir)
+
+
+@pytest.fixture(autouse=True)
+def _clear_graph_cache_between_tests():
+    """Phase-6: services.anomaly has a process-level _GRAPH_CACHE keyed
+    by (provider, since). Without this autouse hook, earlier tests
+    pollute later tests with stale graphs (the seeded_db fixture is
+    per-test but the cache is module-level)."""
+    from services import anomaly
+
+    anomaly._clear_graph_cache()
+    yield
+    anomaly._clear_graph_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_active_thresholds_between_tests():
+    """Phase-7: services.anomaly has a process-level _ACTIVE_THRESHOLDS
+    cache keyed by detector name. Without this autouse hook, an earlier
+    test that calls `_active_multiplier()` would prime the cache from
+    that test's in-memory DB; subsequent tests would never re-read
+    their own seeded multipliers."""
+    from services import anomaly
+
+    anomaly._reset_active_thresholds_for_tests()
+    yield
+    anomaly._reset_active_thresholds_for_tests()
+
+
+@pytest.fixture(autouse=True)
+def _reset_outcome_recompute_counter():
+    """Phase-7: routers.outcomes has a process-level throttle counter that
+    fires the calibration recompute every 20 outcomes. Without this
+    reset, an earlier test's outcomes would push the next test's first
+    POST past the 20-threshold and the recompute timing becomes
+    nondeterministic."""
+    from routers import outcomes as outcomes_router
+
+    outcomes_router._reset_outcome_counter_for_tests()
+    yield
+    outcomes_router._reset_outcome_counter_for_tests()
 
 
 @pytest.fixture

@@ -97,6 +97,11 @@ const init = (): void => {
 	try {
 		db.exec(`ALTER TABLE alerts ADD COLUMN seen_at TEXT`);
 	} catch { /* column may already exist */ }
+	// Phase-5: device_hash for multi-accounting detection. Nullable; the route
+	// layer fills it in via sha256(account_id + '|device_v1') if missing.
+	try {
+		db.exec(`ALTER TABLE transactions ADD COLUMN device_hash TEXT`);
+	} catch { /* column may already exist */ }
 
 	console.log(colors.green(`SQLite database ready at ${DB_PATH}`));
 };

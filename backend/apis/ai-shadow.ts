@@ -32,6 +32,17 @@ export interface AiShadowHandles {
 let shadowConn: Database.Database | null = null;
 let backendConnRef: Database.Database | null = null;
 
+// Deterministic device_hash fallback when backend doesn't supply one. Matches
+// the same algorithm used by seed.ts so the production MFS app and the demo
+// seed both end up with the same hash for the same (account_id, version) pair.
+import crypto from 'node:crypto';
+function deriveDeviceHash(accountId: string | null | undefined): string {
+	return crypto
+		.createHash('sha256')
+		.update(`${accountId ?? 'unknown'}|device_v1`)
+		.digest('hex');
+}
+
 // The shadow DB schema mirrors AI service's expected schema
 // (AI/ai-service/data_access/connection.py:SCHEMA).
 const SHADOW_SCHEMA = `
@@ -47,7 +58,12 @@ CREATE TABLE IF NOT EXISTS transactions (
     sender_id      TEXT,
     receiver_id    TEXT,
     zone_id        TEXT,
-    customer_id    TEXT
+    customer_id    TEXT,
+    -- Phase-5: device_hash mirrored from backend. Nullable; the sync
+    -- layer derives sha256(account_id + '|device_v1') when missing so
+    -- the AI service's MULTI_ACCOUNT_LINKAGE detector always has a
+    -- stable device signal in production today.
+    device_hash    TEXT
 );
 CREATE INDEX IF NOT EXISTS ix_tx_agent_provider_ts
     ON transactions(agent_id, provider_id, ts);
@@ -57,6 +73,8 @@ CREATE INDEX IF NOT EXISTS ix_tx_customer_ts
     ON transactions(customer_id, ts);
 CREATE INDEX IF NOT EXISTS ix_tx_zone_ts
     ON transactions(zone_id, ts);
+CREATE INDEX IF NOT EXISTS ix_tx_device_hash
+    ON transactions(device_hash) WHERE device_hash IS NOT NULL;
 CREATE TABLE IF NOT EXISTS balances (
     agent_id       TEXT NOT NULL,
     provider_id    TEXT NOT NULL,
@@ -124,17 +142,18 @@ export function initAiShadow(backendConn: Database.Database): AiShadowHandles {
 		// First-boot one-shot backfill: copy all existing transactions.
 		console.log('[ai-shadow] first-boot backfill from backend');
 		const txs = backendConn.prepare(`
-			SELECT id, agent_id, provider_id, type, amount, account_id, status, created_at
+			SELECT id, agent_id, provider_id, type, amount, account_id, status, created_at, device_hash
 			FROM transactions
 		`).all() as Array<{
 			id: number; agent_id: number; provider_id: number; type: string;
 			amount: number; account_id: string | null; status: string; created_at: string;
+			device_hash: string | null;
 		}>;
 
 		const insertTx = conn.prepare(`
 			INSERT OR IGNORE INTO transactions
-				(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status, device_hash)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`);
 		const backfill = conn.transaction((rows: typeof txs) => {
 			for (const tx of rows) {
@@ -147,6 +166,7 @@ export function initAiShadow(backendConn: Database.Database): AiShadowHandles {
 					tx.amount,
 					tx.account_id || 'unknown',
 					tx.status === 'failed' ? 'failed' : 'success',
+					tx.device_hash ?? deriveDeviceHash(tx.account_id),
 				);
 			}
 		});
@@ -203,15 +223,17 @@ export function syncTransactionToShadow(args: {
 	account_id?: string | null;
 	status: 'completed' | 'pending' | 'failed';
 	created_at: string;
+	device_hash?: string | null;
 }): void {
 	if (!shadowConn || !backendConnRef) return;
 	if (!cacheLoaded) loadProviderCache(backendConnRef);
 	const providerNameStr = providerName(args.provider_id);
 	if (!providerNameStr) return; // unknown provider — skip (AI doesn't know it)
+	const device = args.device_hash ?? deriveDeviceHash(args.account_id);
 	shadowConn.prepare(`
 		INSERT OR IGNORE INTO transactions
-			(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			(tx_id, agent_id, provider_id, ts, type, amount, account_hash, status, device_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`).run(
 		`TX-${args.tx_id}`,
 		'AG-' + String(args.agent_id).padStart(3, '0'),
@@ -221,6 +243,7 @@ export function syncTransactionToShadow(args: {
 		args.amount,
 		args.account_id || 'unknown',
 		args.status === 'failed' ? 'failed' : 'success',
+		device,
 	);
 }
 

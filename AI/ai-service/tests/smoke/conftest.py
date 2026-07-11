@@ -24,7 +24,8 @@ def db_path(tmp_path):
         tx_id TEXT PRIMARY KEY, agent_id TEXT, provider_id TEXT,
         ts TEXT, type TEXT, amount REAL, account_hash TEXT,
         status TEXT DEFAULT 'success',
-        sender_id TEXT, receiver_id TEXT, zone_id TEXT, customer_id TEXT
+        sender_id TEXT, receiver_id TEXT, zone_id TEXT, customer_id TEXT,
+        device_hash TEXT
     );
     CREATE TABLE balances (
         agent_id TEXT, provider_id TEXT, ts TEXT,
@@ -36,6 +37,27 @@ def db_path(tmp_path):
     CREATE TABLE alerts (
         alert_id TEXT PRIMARY KEY, agent_id TEXT, provider_id TEXT,
         type TEXT, severity TEXT, ts TEXT
+    );
+    CREATE TABLE behavioral_features (
+        agent_id TEXT, provider_id TEXT, as_of_date TEXT,
+        mean_amount REAL, std_amount REAL, mean_hour REAL, std_hour REAL,
+        weekday_mix TEXT, counterparty_concentration REAL,
+        sample_size INTEGER, computed_at TEXT,
+        PRIMARY KEY (agent_id, provider_id, as_of_date)
+    );
+    CREATE TABLE regime_log (
+        agent_id TEXT, provider_id TEXT, regime TEXT, computed_at TEXT,
+        PRIMARY KEY (agent_id, provider_id, computed_at)
+    );
+    CREATE TABLE anomaly_outcomes (
+        anomaly_id TEXT PRIMARY KEY,
+        outcome TEXT, decided_by TEXT, decided_at TEXT,
+        agent_id TEXT, provider_id TEXT, ai_type TEXT,
+        ai_score REAL, ai_version TEXT
+    );
+    CREATE TABLE active_thresholds (
+        detector_name TEXT PRIMARY KEY,
+        multiplier REAL, sample_size INTEGER, computed_at TEXT
     );
     """
     conn = sqlite3.connect(str(p))
