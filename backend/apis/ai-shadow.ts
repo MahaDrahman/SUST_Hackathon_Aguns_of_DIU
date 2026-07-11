@@ -95,6 +95,69 @@ CREATE TABLE IF NOT EXISTS alerts (
     severity       TEXT NOT NULL,
     ts             TEXT NOT NULL
 );
+-- Phase-6: per-(agent, provider) rolling feature cache for
+-- BEHAVIORAL_DISTANCE (Pattern 12). Refreshed on demand from the
+-- trailing 30 days of transactions; cold-start fallback substitutes
+-- cross-agent population statistics when sample_size < 30.
+CREATE TABLE IF NOT EXISTS behavioral_features (
+    agent_id                       TEXT NOT NULL,
+    provider_id                    TEXT NOT NULL,
+    as_of_date                     TEXT NOT NULL,
+    mean_amount                    REAL NOT NULL,
+    std_amount                     REAL NOT NULL,
+    mean_hour                      REAL NOT NULL,
+    std_hour                       REAL NOT NULL,
+    weekday_mix                    TEXT NOT NULL,
+    counterparty_concentration     REAL NOT NULL,
+    sample_size                    INTEGER NOT NULL,
+    computed_at                    TEXT NOT NULL,
+    PRIMARY KEY (agent_id, provider_id, as_of_date)
+);
+CREATE INDEX IF NOT EXISTS ix_behavioral_agent_provider
+    ON behavioral_features(agent_id, provider_id);
+-- Phase-6: regime_log widens detector thresholds under VOLATILE
+-- (Eid, salary week, festivals). Detectors 1 (velocity) and 2
+-- (repeated amounts) consult this; the default is NORMAL when empty.
+CREATE TABLE IF NOT EXISTS regime_log (
+    agent_id    TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    regime      TEXT NOT NULL,
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, provider_id, computed_at)
+);
+CREATE INDEX IF NOT EXISTS ix_regime_log_agent_provider
+    ON regime_log(agent_id, provider_id);
+-- Phase-7 (adaptive thresholds): one row per resolved AI anomaly.
+-- Populated by the AI service's POST /outcomes when the backend
+-- forwards an analyst's confirmed/false_positive/inconclusive
+-- decision. Read by services/calibration.py to recompute per-
+-- detector threshold multipliers. PRIMARY KEY on anomaly_id means
+-- re-resolution overwrites the prior outcome (most recent wins).
+CREATE TABLE IF NOT EXISTS anomaly_outcomes (
+    anomaly_id   TEXT PRIMARY KEY,
+    outcome      TEXT NOT NULL CHECK(outcome IN
+                  ('confirmed', 'false_positive', 'inconclusive')),
+    decided_by   TEXT,
+    decided_at   TEXT NOT NULL,
+    agent_id     TEXT,
+    provider_id  TEXT,
+    ai_type      TEXT,
+    ai_score     REAL,
+    ai_version   TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_outcomes_ai_type
+    ON anomaly_outcomes(ai_type, outcome);
+CREATE INDEX IF NOT EXISTS ix_outcomes_decided_at
+    ON anomaly_outcomes(decided_at);
+-- Phase-7 (adaptive thresholds): one row per detector carrying the
+-- current multiplier (1.0 = baseline; >1.0 = tighter; <1.0 = looser).
+-- Multipliers are clamped to [0.5, 2.0] when written.
+CREATE TABLE IF NOT EXISTS active_thresholds (
+    detector_name TEXT PRIMARY KEY,
+    multiplier    REAL NOT NULL,
+    sample_size   INTEGER NOT NULL,
+    computed_at   TEXT NOT NULL
+);
 `;
 
 // Cache provider_id → name mapping (small table, lookup on every tx).
@@ -133,6 +196,72 @@ export function initAiShadow(backendConn: Database.Database): AiShadowHandles {
 	conn.pragma('journal_mode = WAL');
 	conn.pragma('foreign_keys = ON');
 	conn.exec(SHADOW_SCHEMA);
+
+	// Additive migration for shadow DBs that pre-date the Phase-6 / Phase-7
+	// schema additions. CREATE TABLE IF NOT EXISTS won't add NEW tables to an
+	// existing DB (it only no-ops), so we re-issue each CREATE TABLE here
+	// wrapped in a try/catch that swallows "table already exists". Idempotent
+	// and safe on every boot.
+	for (const ddl of [
+		// Phase-6
+		`CREATE TABLE behavioral_features (
+			agent_id TEXT NOT NULL,
+			provider_id TEXT NOT NULL,
+			as_of_date TEXT NOT NULL,
+			mean_amount REAL NOT NULL,
+			std_amount REAL NOT NULL,
+			mean_hour REAL NOT NULL,
+			std_hour REAL NOT NULL,
+			weekday_mix TEXT NOT NULL,
+			counterparty_concentration REAL NOT NULL,
+			sample_size INTEGER NOT NULL,
+			computed_at TEXT NOT NULL,
+			PRIMARY KEY (agent_id, provider_id, as_of_date)
+		)`,
+		`CREATE INDEX ix_behavioral_agent_provider
+			ON behavioral_features(agent_id, provider_id)`,
+		`CREATE TABLE regime_log (
+			agent_id TEXT NOT NULL,
+			provider_id TEXT NOT NULL,
+			regime TEXT NOT NULL,
+			computed_at TEXT NOT NULL,
+			PRIMARY KEY (agent_id, provider_id, computed_at)
+		)`,
+		`CREATE INDEX ix_regime_log_agent_provider
+			ON regime_log(agent_id, provider_id)`,
+		// Phase-7
+		`CREATE TABLE anomaly_outcomes (
+			anomaly_id TEXT PRIMARY KEY,
+			outcome TEXT NOT NULL CHECK(outcome IN
+				('confirmed', 'false_positive', 'inconclusive')),
+			decided_by TEXT,
+			decided_at TEXT NOT NULL,
+			agent_id TEXT,
+			provider_id TEXT,
+			ai_type TEXT,
+			ai_score REAL,
+			ai_version TEXT
+		)`,
+		`CREATE INDEX ix_outcomes_ai_type
+			ON anomaly_outcomes(ai_type, outcome)`,
+		`CREATE INDEX ix_outcomes_decided_at
+			ON anomaly_outcomes(decided_at)`,
+		`CREATE TABLE active_thresholds (
+			detector_name TEXT PRIMARY KEY,
+			multiplier REAL NOT NULL,
+			sample_size INTEGER NOT NULL,
+			computed_at TEXT NOT NULL
+		)`,
+	]) {
+		try {
+			conn.exec(ddl);
+		} catch (e: any) {
+			// Expected on subsequent boots: "table X already exists".
+			if (!/already exists/.test(e?.message || '')) {
+				throw e;
+			}
+		}
+	}
 
 	shadowConn = conn;
 	backendConnRef = backendConn;
