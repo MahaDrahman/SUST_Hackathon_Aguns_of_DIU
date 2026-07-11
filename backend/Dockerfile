@@ -66,5 +66,14 @@ ENV AI_SHADOW_DB_PATH=/data/ai_shadow.db
 
 EXPOSE 8000
 
-ENTRYPOINT ["/usr/bin/tini", "--"]
+# Auto-seed wrapper: probes the agents table and runs dist/db/seed.js
+# if empty (fresh volume), then execs the server. This makes
+# `docker compose down -v && docker compose up --build` a one-command
+# demo bootstrap — logins work without manual intervention.
+#
+# The seed itself uses INSERT OR IGNORE, so re-running on a populated
+# DB is a no-op. If you wipe the agents table by hand, restart the
+# backend and the seed repopulates.
+COPY --chmod=755 docker-entrypoint.sh /usr/local/bin/
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/docker-entrypoint.sh"]
 CMD ["node", "dist/app.js"]
