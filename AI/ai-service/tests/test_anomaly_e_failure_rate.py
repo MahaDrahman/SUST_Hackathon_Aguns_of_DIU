@@ -1,6 +1,6 @@
 """Tests for detector E — abnormal failure rate."""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 
 from models.enums import ProviderEnum
@@ -137,6 +137,7 @@ def test_failure_rate_output_passes_pydantic_schema(seeded_db):
             "failed",
         )
     out = anomaly.detect_failure_rate(seeded_db, "AG-014", ProviderEnum.BKASH, now)
+    detected_at = now.replace(tzinfo=timezone.utc)
     a = Anomaly.model_validate(
         {
             **out[0],
@@ -144,6 +145,7 @@ def test_failure_rate_output_passes_pydantic_schema(seeded_db):
             "agent_id": "AG-014",
             "provider_id": ProviderEnum.BKASH,
             "advisory_only": True,
+            "detected_at": detected_at,
         }
     )
     assert a.advisory_only is True

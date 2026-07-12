@@ -11,6 +11,7 @@ from statistics import mean, stdev
 from typing import Any, Dict, List, Optional, Tuple
 
 import networkx as nx
+
 # Phase-6: Louvain replaces greedy_modularity for better community
 # boundaries. Requires python-louvain (added to requirements.txt).
 from networkx.algorithms.community import louvain_communities
@@ -93,8 +94,10 @@ def _active_multiplier(
         or (now_ts - _ACTIVE_THRESHOLDS_LOADED_AT) > _ACTIVE_THRESHOLDS_TTL_SEC
     ):
         # Fall back to recompute on a fresh connection when needed.
-        c = conn if conn is not None else sqlite3.connect(
-            _resolve_db_path_for_calibration()
+        c = (
+            conn
+            if conn is not None
+            else sqlite3.connect(_resolve_db_path_for_calibration())
         )
         try:
             from services import calibration
@@ -173,9 +176,7 @@ def detect_velocity(
     # so the on-wire severity scale remains consistent.
     # Phase-7: also multiply by the analyst-outcome-tuned multiplier
     # (read from the in-memory threshold cache, see _active_multiplier).
-    volatility_mult = (
-        VOLATILE_THRESHOLD_MULT if regime == RegimeEnum.VOLATILE else 1.0
-    )
+    volatility_mult = VOLATILE_THRESHOLD_MULT if regime == RegimeEnum.VOLATILE else 1.0
     adaptive_mult = _active_multiplier("VELOCITY_SPIKE", provider_id, conn=conn)
     threshold_mult = volatility_mult * adaptive_mult
     baseline = _velocity_baseline(conn, agent_id, provider_id, now.hour, now=now)
@@ -247,9 +248,7 @@ def detect_repeated_amounts(
 ) -> List[Dict[str, Any]]:
     # Phase-6: under VOLATILE regime widen the MIN_COUNT required to fire.
     # Phase-7: also multiply by the analyst-outcome-tuned multiplier.
-    volatility_mult = (
-        VOLATILE_THRESHOLD_MULT if regime == RegimeEnum.VOLATILE else 1.0
-    )
+    volatility_mult = VOLATILE_THRESHOLD_MULT if regime == RegimeEnum.VOLATILE else 1.0
     adaptive_mult = _active_multiplier("REPEATED_AMOUNT", provider_id, conn=conn)
     threshold_mult = volatility_mult * adaptive_mult
     txs = repository.recent_transactions(
@@ -423,8 +422,11 @@ def detect_failure_rate(
         provider_id,
         now.hour,
         FAILURE_BASELINE_DAYS,
-        exclude_since=now - timedelta(minutes=FAILURE_WINDOW_MIN),
     )
+    # Exclude current window so the spike does not contaminate the
+    # baseline failure rate.
+    cutoff = (now - timedelta(minutes=FAILURE_WINDOW_MIN)).isoformat(sep=" ")
+    baseline_rows = [r for r in baseline_rows if r["ts"] < cutoff]
     if len(baseline_rows) < MIN_SAMPLE_FOR_RATE:
         return []  # insufficient sample — quiet
 
@@ -1006,11 +1008,11 @@ def detect_ratio_drift(
 # Detector 11 — Counterparty concentration (gambling proxies / mules / pass-through)
 # -----------------------------
 COUNTERPARTY_WINDOW_DAYS = 30
-GINI_HIGH_THRESHOLD = 0.85      # outgoing amount Gini ≥ this → HIGH
-GINI_MEDIUM_THRESHOLD = 0.70     # 0.70–0.85 → MEDIUM
+GINI_HIGH_THRESHOLD = 0.85  # outgoing amount Gini ≥ this → HIGH
+GINI_MEDIUM_THRESHOLD = 0.70  # 0.70–0.85 → MEDIUM
 RECIPROCITY_HIGH_THRESHOLD = 0.95  # per-counterparty cash_in / total ≥ this
 RECIPROCITY_MIN_COUNTERPARTIES = 3
-RESPEND_HIGH_MINUTES = 60        # median time-to-respend < this → HIGH
+RESPEND_HIGH_MINUTES = 60  # median time-to-respend < this → HIGH
 RESPEND_MIN_PAIRS = 3
 
 
@@ -1053,9 +1055,15 @@ def detect_counterparty_concentration(
     tagged with a ``subtype`` in evidence.extra.
     """
     since = now - timedelta(days=COUNTERPARTY_WINDOW_DAYS)
-    outgoing = repository.outgoing_amounts_by_account(conn, agent_id, provider_id, since)
-    reciprocity = repository.cash_in_out_by_counterparty(conn, agent_id, provider_id, since)
-    respend_rows = repository.transactions_for_respend(conn, agent_id, provider_id, since)
+    outgoing = repository.outgoing_amounts_by_account(
+        conn, agent_id, provider_id, since
+    )
+    reciprocity = repository.cash_in_out_by_counterparty(
+        conn, agent_id, provider_id, since
+    )
+    respend_rows = repository.transactions_for_respend(
+        conn, agent_id, provider_id, since
+    )
 
     if not outgoing and not reciprocity and not respend_rows:
         return []
@@ -1075,12 +1083,12 @@ def detect_counterparty_concentration(
         )
     if account_ginis:
         max_gini = max(account_ginis)
-        worst_account = max(
-            per_account_evidence, key=lambda e: e["gini"]
-        )
+        worst_account = max(per_account_evidence, key=lambda e: e["gini"])
         if max_gini >= GINI_MEDIUM_THRESHOLD:
             severity = (
-                SeverityEnum.HIGH if max_gini >= GINI_HIGH_THRESHOLD else SeverityEnum.MEDIUM
+                SeverityEnum.HIGH
+                if max_gini >= GINI_HIGH_THRESHOLD
+                else SeverityEnum.MEDIUM
             )
             score = min((max_gini - 0.5) / 0.5, 1.0)
             findings.append(
@@ -1232,8 +1240,8 @@ def detect_counterparty_concentration(
 # -----------------------------
 # Detector 12 — Behavioral distance (identity theft / sudden deviation)
 # -----------------------------
-BEHAVIORAL_BASELINE_DAYS = 30       # rolling baseline window
-BEHAVIORAL_RECENT_DAYS = 1          # recent activity window (last 24h)
+BEHAVIORAL_BASELINE_DAYS = 30  # rolling baseline window
+BEHAVIORAL_RECENT_DAYS = 1  # recent activity window (last 24h)
 BEHAVIORAL_MIN_BASELINE_SAMPLES = 30  # below this → cold-start population fallback
 BEHAVIORAL_HIGH_SIGMA = 3.0
 BEHAVIORAL_MEDIUM_SIGMA = 2.0
@@ -1279,7 +1287,9 @@ def detect_behavioral_distance(
         conn, agent_id, provider_id, baseline_since, limit=5000
     )
     # Exclude the recent window from the baseline to avoid contamination.
-    baseline_rows = [t for t in baseline_rows if t["ts"] < recent_since.isoformat(sep=" ")]
+    baseline_rows = [
+        t for t in baseline_rows if t["ts"] < recent_since.isoformat(sep=" ")
+    ]
     recent_rows = repository.recent_transactions(
         conn, agent_id, provider_id, recent_since, limit=5000
     )
@@ -1327,11 +1337,11 @@ def detect_behavioral_distance(
             n = len(amounts_b)
             mean_amount = sum(amounts_b) / n
             var_amount = sum((a - mean_amount) ** 2 for a in amounts_b) / n
-            std_amount = var_amount ** 0.5 or 1.0
+            std_amount = var_amount**0.5 or 1.0
             n_h = len(hours_b) or 1
             mean_hour = sum(hours_b) / n_h
             var_hour = sum((h - mean_hour) ** 2 for h in hours_b) / n_h
-            std_hour = var_hour ** 0.5 or 1.0
+            std_hour = var_hour**0.5 or 1.0
 
         # Write-through: persist the freshly-computed baseline so the
         # next call within the same day short-circuits the loop above.
@@ -1393,7 +1403,9 @@ def detect_behavioral_distance(
     # sigma. Read-through the in-memory cache (5-minute TTL); falls back
     # to 1.0 when no overrides are stored for this detector.
     adaptive_mult = _active_multiplier(
-        "BEHAVIORAL_DISTANCE", provider_id, conn=conn,
+        "BEHAVIORAL_DISTANCE",
+        provider_id,
+        conn=conn,
     )
     medium_threshold = BEHAVIORAL_MEDIUM_SIGMA * adaptive_mult
     high_threshold = BEHAVIORAL_HIGH_SIGMA * adaptive_mult
@@ -1405,11 +1417,7 @@ def detect_behavioral_distance(
     if sigma_max < medium_threshold:
         return []
 
-    severity = (
-        SeverityEnum.HIGH
-        if sigma_max >= high_threshold
-        else SeverityEnum.MEDIUM
-    )
+    severity = SeverityEnum.HIGH if sigma_max >= high_threshold else SeverityEnum.MEDIUM
     score = min(sigma_max / 6.0, 1.0)
     return [
         {
@@ -1433,9 +1441,7 @@ def detect_behavioral_distance(
                 "cold_start": cold_start,
                 "cache_hit": cache_hit,
                 "baseline_sample_size": (
-                    cached_baseline["sample_size"]
-                    if cache_hit
-                    else len(baseline_rows)
+                    cached_baseline["sample_size"] if cache_hit else len(baseline_rows)
                 ),
                 "recent_sample_size": len(recent_rows),
                 "adaptive_multiplier": round(adaptive_mult, 3),
@@ -1544,17 +1550,9 @@ def detect_multi_account_linkage(
             # linked accounts even with weak Jaccard/co-activity signals,
             # but neither signal is required to be high.
             device_component = 1.0 if shared_device else 0.0
-            s = (
-                0.5 * jaccard
-                + 0.3 * min(co / 10.0, 1.0)
-                + 0.2 * device_component
-            )
+            s = 0.5 * jaccard + 0.3 * min(co / 10.0, 1.0) + 0.2 * device_component
             # Either the proxy is strong OR the device is an exact match.
-            if (
-                co < LINKAGE_MIN_CO_ACTIVITY
-                and jaccard < 0.5
-                and not shared_device
-            ):
+            if co < LINKAGE_MIN_CO_ACTIVITY and jaccard < 0.5 and not shared_device:
                 continue
             if best is None or s > best[0]:
                 best = (s, a, b, jaccard, co, shared_device)
@@ -1566,7 +1564,9 @@ def detect_multi_account_linkage(
     # thresholds. Read-through the in-memory cache (5-minute TTL); falls
     # back to 1.0 when no overrides are stored for this detector.
     adaptive_mult = _active_multiplier(
-        "MULTI_ACCOUNT_LINKAGE", provider_id, conn=conn,
+        "MULTI_ACCOUNT_LINKAGE",
+        provider_id,
+        conn=conn,
     )
     # Phase-5: when device_hash is shared, the threshold is relaxed —
     # explicit device fingerprint is the strongest signal we have and
@@ -1621,7 +1621,7 @@ def detect_multi_account_linkage(
                 f"counterparties (Jaccard {jaccard:.2f}), were "
                 f"co-active {co} times within {LINKAGE_CO_ACTIVITY_WINDOW_SEC}s"
                 + (
-                    f", and transacted from the same device fingerprint"
+                    ", and transacted from the same device fingerprint"
                     if shared_device
                     else ""
                 )
@@ -1634,7 +1634,7 @@ def detect_multi_account_linkage(
                 f"{LINKAGE_CO_ACTIVITY_WINDOW_SEC} সেকেন্ডের মধ্যে {co} বার "
                 f"একসাথে সক্রিয়"
                 + (
-                    f" এবং একই ডিভাইস ফিঙ্গারপ্রিন্ট থেকে লেনদেন করেছে"
+                    " এবং একই ডিভাইস ফিঙ্গারপ্রিন্ট থেকে লেনদেন করেছে"
                     if shared_device
                     else ""
                 )
@@ -1653,11 +1653,11 @@ def detect_multi_account_linkage(
 # Detector 14 — Graph community (illicit networks, network panic)
 # -----------------------------
 GRAPH_LOOKBACK_DAYS = 30
-GRAPH_MIN_COMMUNITY = 5            # community sizes below this aren't network-shaped
-GRAPH_BRIDGE_FRAC = 0.30           # ≥ 30% external edges → bridge_node
-GRAPH_DENSITY_THRESHOLD = 0.40     # within-community density → dense_neighborhood
-GRAPH_ISOLATED_DEGREE = 10         # degree ≥ this in size-1 community → isolated_large_node
-GRAPH_NODE_MAX_DEGREE = 100        # cap to keep graph build fast
+GRAPH_MIN_COMMUNITY = 5  # community sizes below this aren't network-shaped
+GRAPH_BRIDGE_FRAC = 0.30  # ≥ 30% external edges → bridge_node
+GRAPH_DENSITY_THRESHOLD = 0.40  # within-community density → dense_neighborhood
+GRAPH_ISOLATED_DEGREE = 10  # degree ≥ this in size-1 community → isolated_large_node
+GRAPH_NODE_MAX_DEGREE = 100  # cap to keep graph build fast
 
 # Phase-6: process-wide TTL cache for the cross-agent networkx graph used
 # by Detector 14 (GRAPH_COMMUNITY). Building the graph from the trailing
@@ -1686,11 +1686,7 @@ def _build_or_get_graph(
     edge_rows = repository.transaction_edges_for_graph(conn, since)
     g: "nx.Graph" = nx.Graph()
     for r in edge_rows:
-        src_node = (
-            (r["agent_id"], r["account_hash"])
-            if r["account_hash"]
-            else None
-        )
+        src_node = (r["agent_id"], r["account_hash"]) if r["account_hash"] else None
         if src_node is not None:
             g.add_node(src_node)
         if src_node is not None and r["receiver_id"]:
@@ -1776,10 +1772,7 @@ def detect_graph_community(
         bridge_frac = external / degree if degree > 0 else 0.0
 
         # bridge_node: any size community, but ≥ 30% external
-        if (
-            bridge_frac >= GRAPH_BRIDGE_FRAC
-            and "bridge_node" not in seen_subtypes
-        ):
+        if bridge_frac >= GRAPH_BRIDGE_FRAC and "bridge_node" not in seen_subtypes:
             findings.append(
                 _build_graph_anomaly(
                     SeverityEnum.MEDIUM,
@@ -1799,9 +1792,7 @@ def detect_graph_community(
         # dense_neighborhood: community size ≥ 5 AND internal density ≥ 0.4
         if comm_size >= GRAPH_MIN_COMMUNITY:
             internal_pairs = sum(
-                1
-                for nb in neighbors
-                if node_to_community.get(nb) == cid
+                1 for nb in neighbors if node_to_community.get(nb) == cid
             )
             max_internal = comm_size - 1
             density = internal_pairs / max_internal if max_internal > 0 else 0.0
@@ -1901,8 +1892,8 @@ def _build_graph_anomaly(
 # -----------------------------
 POST_FLAG_LOOKBACK_DAYS = 7
 POST_FLAG_BASELINE_DAYS = 30
-POST_FLAG_CHURN_DROP_PCT = 0.70   # activity drop ≥ 70% → HIGH churn
-POST_FLAG_EXIT_MULTIPLIER = 3.0   # cash_out > 3× baseline max → HIGH exit
+POST_FLAG_CHURN_DROP_PCT = 0.70  # activity drop ≥ 70% → HIGH churn
+POST_FLAG_EXIT_MULTIPLIER = 3.0  # cash_out > 3× baseline max → HIGH exit
 POST_FLAG_MIGRATION_JACCARD = 0.30  # counterparty-set Jaccard < 0.30 → migration
 
 
@@ -1940,13 +1931,17 @@ def detect_post_flag_churn(
         return []
 
     triggered = max(triggered, key=lambda a: a["ts"])
-    counterparty_set = repository.counterparties_of_agent(conn, agent_id, baseline_start)
+    counterparty_set = repository.counterparties_of_agent(
+        conn, agent_id, baseline_start
+    )
     if not counterparty_set:
         return []
 
     findings: List[Dict[str, Any]] = []
     for cp in sorted(counterparty_set):
-        baseline_count = repository.counterparty_activity_count(conn, cp, baseline_start)
+        baseline_count = repository.counterparty_activity_count(
+            conn, cp, baseline_start
+        )
         recent_count = repository.counterparty_activity_count(conn, cp, recent_start)
         if baseline_count < 5:
             continue  # not enough baseline data to evaluate churn
@@ -1976,10 +1971,7 @@ def detect_post_flag_churn(
             severity = SeverityEnum.HIGH
             recommendation = RecommendationEnum.INVESTIGATE
             score = min(drop_pct, 1.0)
-        elif (
-            max_recent_cashout
-            >= POST_FLAG_EXIT_MULTIPLIER * baseline_max_cashout
-        ):
+        elif max_recent_cashout >= POST_FLAG_EXIT_MULTIPLIER * baseline_max_cashout:
             subtype = "exit_cashout"
             severity = SeverityEnum.HIGH
             recommendation = RecommendationEnum.INVESTIGATE

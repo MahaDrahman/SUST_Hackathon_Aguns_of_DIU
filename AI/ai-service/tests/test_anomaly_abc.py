@@ -234,19 +234,16 @@ def test_velocity_widens_under_volatile_regime(seeded_with_txs):
         seeded_with_txs, "AG-014", ProviderEnum.BKASH, now, regime=RegimeEnum.NORMAL
     )
     threshold_normal = (
-        out_normal[0]["evidence"]["threshold_multiplier"]
-        if out_normal
-        else None
+        out_normal[0]["evidence"]["threshold_multiplier"] if out_normal else None
     )
     # Under VOLATILE: threshold widens.
     out_volatile = anomaly.detect_velocity(
         seeded_with_txs, "AG-014", ProviderEnum.BKASH, now, regime=RegimeEnum.VOLATILE
     )
-    assert any(
-        a["evidence"].get("threshold_multiplier") == 1.5 for a in out_volatile
-    ) or not out_volatile, (
-        "VOLATILE regime should stamp threshold_multiplier=1.5 when it fires"
-    )
+    assert (
+        any(a["evidence"].get("threshold_multiplier") == 1.5 for a in out_volatile)
+        or not out_volatile
+    ), "VOLATILE regime should stamp threshold_multiplier=1.5 when it fires"
     # And the effective threshold (when both fire) should be wider.
     if out_normal and out_volatile:
         assert out_volatile[0]["threshold_used"] >= out_normal[0]["threshold_used"]
@@ -267,7 +264,9 @@ def test_repeated_amount_widens_under_volatile_regime(seeded_with_txs):
                 f"T-repvol-{i}",
                 "AG-014",
                 "bkash",
-                (now - timedelta(minutes=9) + timedelta(seconds=i * 30)).isoformat(sep=" "),
+                (now - timedelta(minutes=9) + timedelta(seconds=i * 30)).isoformat(
+                    sep=" "
+                ),
                 "cash_out",
                 5000.0,
                 f"H-repvol-{i % 2}",
@@ -291,22 +290,21 @@ def test_repeated_amount_widens_under_volatile_regime(seeded_with_txs):
 def test_latest_regime_for_agent_returns_normal_when_log_empty(seeded_db):
     """Safe default — when regime_log is empty for an (agent, provider)
     pair, return NORMAL so the detector threshold is unchanged."""
-    val = repository.latest_regime_for_agent(
-        seeded_db, "AG-014", ProviderEnum.BKASH
-    )
+    val = repository.latest_regime_for_agent(seeded_db, "AG-014", ProviderEnum.BKASH)
     assert val == "NORMAL"
 
 
 def test_record_regime_then_read_back(seeded_db):
     """Write a regime row, read it back via latest_regime_for_agent."""
     repository.record_regime(
-        seeded_db, "AG-014", ProviderEnum.BKASH, "VOLATILE",
+        seeded_db,
+        "AG-014",
+        ProviderEnum.BKASH,
+        "VOLATILE",
         "2026-07-11 16:00:00",
     )
     assert (
-        repository.latest_regime_for_agent(
-            seeded_db, "AG-014", ProviderEnum.BKASH
-        )
+        repository.latest_regime_for_agent(seeded_db, "AG-014", ProviderEnum.BKASH)
         == "VOLATILE"
     )
 
@@ -314,6 +312,7 @@ def test_record_regime_then_read_back(seeded_db):
 # -----------------------------
 # Phase-7: adaptive threshold threading
 # -----------------------------
+
 
 def test_velocity_uses_active_threshold_when_set(seeded_db):
     """When active_thresholds has a multiplier for VELOCITY_SPIKE, the
@@ -371,7 +370,10 @@ def test_velocity_uses_active_threshold_when_set(seeded_db):
     seeded_db.commit()
 
     out = anomaly.detect_velocity(
-        seeded_db, "AG-014", ProviderEnum.BKASH, now,
+        seeded_db,
+        "AG-014",
+        ProviderEnum.BKASH,
+        now,
     )
     # The detector should fire AND stamp adaptive_multiplier=1.2.
     assert out, "Expected velocity burst to fire"
@@ -427,7 +429,10 @@ def test_velocity_default_multiplier_when_no_override(seeded_db):
     seeded_db.commit()
 
     out = anomaly.detect_velocity(
-        seeded_db, "AG-014", ProviderEnum.BKASH, now,
+        seeded_db,
+        "AG-014",
+        ProviderEnum.BKASH,
+        now,
     )
     assert out
     assert out[0]["evidence"]["adaptive_multiplier"] == 1.0
