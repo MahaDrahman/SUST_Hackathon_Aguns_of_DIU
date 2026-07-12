@@ -68,6 +68,10 @@ export default function AdminLoginPage() {
         >
           {loading ? 'Logging in...' : 'Login'}
         </button>
+
+        <p className="mt-4 text-xs text-zinc-400 text-center">
+          Demo credentials: <span className="font-mono">admin</span> / <span className="font-mono">password123</span>
+        </p>
       </form>
     </div>
   );

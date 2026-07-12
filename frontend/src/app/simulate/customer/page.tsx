@@ -6,11 +6,12 @@ import { api } from '@/lib/api';
 export default function CustomerPage() {
   const [agents, setAgents] = useState<any[]>([]);
   const [providers, setProviders] = useState<any[]>([]);
+  const [recentAccounts, setRecentAccounts] = useState<string[]>([]);
   const [selectedAgent, setSelectedAgent] = useState('');
   const [selectedProvider, setSelectedProvider] = useState('');
   const [amount, setAmount] = useState('');
   const [type, setType] = useState<'cash_in' | 'cash_out'>('cash_out');
-  const [accountId, setAccountId] = useState('ACC001');
+  const [accountId, setAccountId] = useState('');
   const [log, setLog] = useState<string[]>([]);
   const [recentTxs, setRecentTxs] = useState<any[]>([]);
 
@@ -23,7 +24,17 @@ export default function CustomerPage() {
   }, []);
 
   const loadRecent = () => {
-    api.transactions.list({ limit: '10' }).then(setRecentTxs).catch(() => {});
+    api.transactions.list({ limit: '50' })
+      .then(d => {
+        setRecentTxs(d);
+        // Pull distinct account_ids from the recent tx pool so the user
+        // can pick one rather than typing from scratch. The pool grows
+        // each tx; this keeps the dropdown fresh.
+        const ids = Array.from(new Set((d as any[]).map((t: any) => t.account_id).filter(Boolean))) as string[];
+        setRecentAccounts(ids.slice(0, 50));
+        if (!accountId && ids.length > 0) setAccountId(ids[0]);
+      })
+      .catch(() => {});
   };
 
   const sendTransaction = async () => {
@@ -113,13 +124,24 @@ export default function CustomerPage() {
 
             <div>
               <label className="text-sm font-medium text-zinc-600">Account ID</label>
-              <input
-                type="text"
-                className="w-full border rounded-lg px-3 py-2 mt-1"
-                value={accountId}
-                onChange={e => setAccountId(e.target.value)}
-                placeholder="e.g. ACC001"
-              />
+              <div className="flex gap-2 mt-1">
+                <input
+                  list="recent-accounts"
+                  type="text"
+                  className="flex-1 border rounded-lg px-3 py-2"
+                  value={accountId}
+                  onChange={e => setAccountId(e.target.value)}
+                  placeholder="pick or type an account id"
+                />
+                <datalist id="recent-accounts">
+                  {recentAccounts.map(a => <option key={a} value={a} />)}
+                </datalist>
+              </div>
+              <p className="text-xs text-zinc-400 mt-1">
+                {recentAccounts.length > 0
+                  ? `Recent account pool (${recentAccounts.length}): ${recentAccounts.slice(0, 3).join(', ')}…`
+                  : 'No recent accounts — type one in.'}
+              </p>
             </div>
 
             <button
