@@ -103,6 +103,65 @@ const init = (): void => {
 		db.exec(`ALTER TABLE transactions ADD COLUMN device_hash TEXT`);
 	} catch { /* column may already exist */ }
 
+	// Phase-7: AI detector type on alerts. The existing `type` column is
+	// constrained to ('liquidity', 'anomaly', 'data_issue') because that is
+	// the coarse bucket the rest of the app (auto-resolve, role assignment)
+	// operates on. The 13 specific detector types (VELOCITY_SPIKE,
+	// REPEATED_AMOUNT, etc.) cannot live in that column without dropping the
+	// CHECK constraint, which would break legacy rows. So we mirror the AI's
+	// per-detector `type`, `severity`, and `score` onto three sibling columns
+	// that have no CHECK constraint. The frontend reads these to power the
+	// filter chips + per-detector row tinting + breakdown bars; the backend
+	// uses them for the §12 metrics endpoint.
+	try {
+		db.exec(`ALTER TABLE alerts ADD COLUMN ai_type TEXT`);
+	} catch { /* column may already exist */ }
+	try {
+		db.exec(`ALTER TABLE alerts ADD COLUMN ai_severity TEXT`);
+	} catch { /* column may already exist */ }
+	try {
+		db.exec(`ALTER TABLE alerts ADD COLUMN ai_score REAL`);
+	} catch { /* column may already exist */ }
+
+	// One-shot backfill for alerts that existed BEFORE the new columns were
+	// added. Walks every alert with ai_type IS NULL, parses evidence_json,
+	// and copies ai_type / ai_severity / ai_score into the new columns. Safe
+	// to run on every boot — once rows are populated, the WHERE clause is
+	// empty and the loop is a no-op. Uses a transaction so the whole pass
+	// commits atomically.
+	try {
+		const needBackfill = db
+			.prepare('SELECT COUNT(*) AS n FROM alerts WHERE ai_type IS NULL')
+			.get() as { n: number };
+		if (needBackfill.n > 0) {
+			const rows = db
+				.prepare('SELECT id, evidence_json FROM alerts WHERE ai_type IS NULL AND evidence_json IS NOT NULL')
+				.all() as Array<{ id: number; evidence_json: string }>;
+			const upd = db.prepare('UPDATE alerts SET ai_type = ?, ai_severity = ?, ai_score = ? WHERE id = ?');
+			const tx = db.transaction((rs: typeof rows) => {
+				let updated = 0;
+				for (const r of rs) {
+					try {
+						const ev = JSON.parse(r.evidence_json);
+						if (ev && typeof ev.ai_type === 'string') {
+							upd.run(ev.ai_type, ev.ai_severity ?? null, ev.ai_score ?? null, r.id);
+							updated++;
+						}
+					} catch {
+						// Malformed evidence_json — skip
+					}
+				}
+				return updated;
+			});
+			const updated = tx(rows);
+			if (updated > 0) {
+				console.log(colors.yellow(`[migration] Backfilled ai_type/ai_severity/ai_score on ${updated} existing alerts`));
+			}
+		}
+	} catch (e: any) {
+		console.warn('[migration] ai_* backfill skipped:', e?.message ?? e);
+	}
+
 	console.log(colors.green(`SQLite database ready at ${DB_PATH}`));
 };
 

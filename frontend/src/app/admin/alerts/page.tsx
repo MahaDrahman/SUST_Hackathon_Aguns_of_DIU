@@ -17,12 +17,14 @@
  */
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { useAuth } from '@/lib/auth-context';
 import {
   ANOMALY_TYPE_ORDER,
   anomalyMeta,
   evidenceLabel,
 } from '@/lib/anomaly-types';
+import { effectiveAlertType } from '@/lib/effective-type';
 import {
   AnomalyBadge,
   AnomalyChip,
@@ -83,15 +85,21 @@ export default function AdminAlertsPage() {
   }, [authedApi]);
 
   // Counts by type — used by the per-type panel and the chip row.
+  // Phase-7: group by the precise AI detector (ai_type) so the 13
+  // breakdown rows actually render distinct counts instead of one
+  // collapsed "anomaly" bucket.
   const counts = useMemo(() => {
     const m: Record<string, number> = {};
-    for (const a of alerts) m[a.type] = (m[a.type] ?? 0) + 1;
+    for (const a of alerts) {
+      const t = effectiveAlertType(a);
+      m[t] = (m[t] ?? 0) + 1;
+    }
     return m;
   }, [alerts]);
   const maxCount = Math.max(1, ...Object.values(counts));
 
   const visible = useMemo(() => {
-    const list = alerts.filter(a => !hiddenTypes.has(a.type));
+    const list = alerts.filter(a => !hiddenTypes.has(effectiveAlertType(a)));
     list.sort((a, b) => {
       let cmp = 0;
       switch (sortKey) {
@@ -101,7 +109,7 @@ export default function AdminAlertsPage() {
             new Date(b.created_at ?? b.detected_at ?? 0).getTime();
           break;
         case 'type':
-          cmp = String(a.type).localeCompare(String(b.type));
+          cmp = effectiveAlertType(a).localeCompare(effectiveAlertType(b));
           break;
         case 'severity':
           cmp =
@@ -296,13 +304,23 @@ export default function AdminAlertsPage() {
                       })}
                     </td>
                     <td className="py-2 px-3">
-                      <AnomalyBadge type={a.type} />
+                      <AnomalyBadge type={effectiveAlertType(a)} />
                     </td>
                     <td className="py-2 px-3">
                       <SeverityPill severity={a.severity} />
                     </td>
                     <td className="py-2 px-3 text-zinc-700">
-                      {a.agent_name ?? a.agent_id ?? '—'}
+                      {a.agent_id ? (
+                        <Link
+                          href={`/admin/stakeholders/${a.agent_id}`}
+                          className="text-blue-700 hover:underline"
+                          onClick={e => e.stopPropagation()}
+                        >
+                          {a.agent_name ?? a.agent_id}
+                        </Link>
+                      ) : (
+                        a.agent_name ?? a.agent_id ?? '—'
+                      )}
                     </td>
                     <td className="py-2 px-3">
                       {a.latest_outcome ? (

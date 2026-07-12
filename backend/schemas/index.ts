@@ -73,6 +73,17 @@ export interface Alert {
 	resolution_notes: string | null;
 	seen: number;
 	seen_at: string | null;
+	/**
+	 * AI-specific fields populated when the alert came from one of the 13
+	 * unsupervised detectors. These have no CHECK constraint, so they
+	 * preserve the precise enum (e.g. 'VELOCITY_SPIKE') that the AI
+	 * emitted. The coarse `type` column above ('anomaly' / 'data_issue')
+	 * is preserved separately so existing auto-resolve + role-assignment
+	 * logic keeps working.
+	 */
+	ai_type: string | null;
+	ai_severity: string | null;
+	ai_score: number | null;
 	created_at: string;
 	updated_at: string;
 }
@@ -457,9 +468,21 @@ const getAlerts = (
 const createAlert = (alert: Partial<Alert>) => {
 	const db = getDb();
 	const result = db.prepare(`
-		INSERT INTO alerts (agent_id, provider_id, type, severity, owner_role, assigned_to, evidence_json, recommended_action)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`).run(alert.agent_id, alert.provider_id || null, alert.type, alert.severity, alert.owner_role || null, alert.assigned_to || null, alert.evidence_json || null, alert.recommended_action || null);
+		INSERT INTO alerts (agent_id, provider_id, type, severity, owner_role, assigned_to, evidence_json, recommended_action, ai_type, ai_severity, ai_score)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`).run(
+		alert.agent_id,
+		alert.provider_id || null,
+		alert.type,
+		alert.severity,
+		alert.owner_role || null,
+		alert.assigned_to || null,
+		alert.evidence_json || null,
+		alert.recommended_action || null,
+		alert.ai_type ?? null,
+		alert.ai_severity ?? null,
+		alert.ai_score ?? null,
+	);
 	return result.lastInsertRowid;
 };
 
@@ -668,6 +691,12 @@ const autoGenerateAlerts = async (): Promise<number> => {
 		owner_role: string;
 		evidence_json: string;
 		recommended_action: string;
+		/** Optional AI detector fields. Populated when `type` came from
+		 * the AI service. Preserved through re-scans so the frontend
+		 * filter chips (which group by ai_type) stay stable. */
+		ai_type?: string | null;
+		ai_severity?: string | null;
+		ai_score?: number | null;
 	}) => {
 		const existing = findOpen.get(params.agent_id, params.provider_id, params.provider_id, params.type) as { id: number; severity: string } | undefined;
 		if (existing) {
@@ -683,9 +712,20 @@ const autoGenerateAlerts = async (): Promise<number> => {
 						severity = ?,
 						evidence_json = ?,
 						recommended_action = ?,
+						ai_type = ?,
+						ai_severity = ?,
+						ai_score = ?,
 						updated_at = datetime('now')
 					WHERE id = ?
-				`).run(params.severity, params.evidence_json, params.recommended_action, existing.id);
+				`).run(
+					params.severity,
+					params.evidence_json,
+					params.recommended_action,
+					params.ai_type ?? null,
+					params.ai_severity ?? null,
+					params.ai_score ?? null,
+					existing.id,
+				);
 				return;
 			}
 		}
@@ -697,6 +737,9 @@ const autoGenerateAlerts = async (): Promise<number> => {
 			owner_role: params.owner_role,
 			evidence_json: params.evidence_json,
 			recommended_action: params.recommended_action,
+			ai_type: params.ai_type ?? null,
+			ai_severity: params.ai_severity ?? null,
+			ai_score: params.ai_score ?? null,
 		});
 		created++;
 	};
@@ -843,6 +886,14 @@ const autoGenerateAlerts = async (): Promise<number> => {
 							ai_evidence: a.evidence?.extra ?? {},
 						}),
 						recommended_action: recommendedAction,
+						// Phase-7: surface the precise detector enum on the row
+						// itself (the coarse `type` column is constrained to
+						// 'anomaly'/'data_issue'/'liquidity' by the legacy
+						// CHECK). The frontend reads these directly so the
+						// 13-anomaly-type breakdown and filter chips work.
+						ai_type: a.type,
+						ai_severity: a.severity,
+						ai_score: a.score,
 					});
 				}
 			}
