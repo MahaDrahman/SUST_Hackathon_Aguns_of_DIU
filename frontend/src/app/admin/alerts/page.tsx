@@ -16,8 +16,9 @@
  *     each row has a single-row mark-seen button.
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { useLocale } from '@/lib/locale-context';
 import {
@@ -45,8 +46,23 @@ const SEVERITY_RANK: Record<string, number> = {
 const STORAGE_KEY = 'admin/alerts:hiddenTypes';
 
 export default function AdminAlertsPage() {
+  return (
+    <Suspense fallback={<div className="p-6 text-zinc-400">Loading alerts…</div>}>
+      <AdminAlertsInner />
+    </Suspense>
+  );
+}
+
+function AdminAlertsInner() {
   const { authedApi } = useAuth();
   const { lang, setLang } = useLocale();
+  const searchParams = useSearchParams();
+  // Deep-link params:
+  //   ?agent=N       pre-filter to one agent's alerts
+  //   ?status=open   (placeholder — backend doesn't yet filter by status)
+  //   ?highlight=ID  auto-select + scroll-into-view the matching alert
+  const agentFilter = searchParams?.get('agent');
+  const highlightId = searchParams?.get('highlight');
   const [alerts, setAlerts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -82,11 +98,21 @@ export default function AdminAlertsPage() {
 
   useEffect(() => {
     setLoading(true);
-    authedApi<any[]>('/operations/alerts?limit=200')
-      .then(setAlerts)
+    const qs = new URLSearchParams({ limit: '200' });
+    if (agentFilter) qs.set('agent_id', agentFilter);
+    authedApi<any[]>(`/operations/alerts?${qs.toString()}`)
+      .then(d => {
+        setAlerts(d);
+        // If a ?highlight=ID is present, auto-select the matching row
+        // so the audit-history panel renders without a click.
+        if (highlightId) {
+          const target = d.find((a: any) => String(a.id) === highlightId);
+          if (target) setSelectedAlert(target);
+        }
+      })
       .catch(e => setError(e.message))
       .finally(() => setLoading(false));
-  }, [authedApi]);
+  }, [authedApi, agentFilter, highlightId]);
 
   // Counts by type — used by the per-type panel and the chip row.
   // Phase-7: group by the precise AI detector (ai_type) so the 13
@@ -443,6 +469,7 @@ export default function AdminAlertsPage() {
             })()}
             severity={selectedAlert.severity}
             recommendedAction={selectedAlert.recommended_action}
+            language={lang}
           />
           {selectedAlert.evidence_json &&
             (() => {

@@ -180,6 +180,7 @@ export function AnomalyDetailPanel({
   severity,
   description,
   recommendedAction,
+  language,
 }: DetailPanelProps) {
   const meta = anomalyMeta(type);
 
@@ -196,6 +197,40 @@ export function AnomalyDetailPanel({
   const filteredEvidence = rawEvidence
     ? Object.fromEntries(Object.entries(rawEvidence).filter(([k]) => !INTERNAL_EVIDENCE_KEYS.has(k)))
     : null;
+
+  // When the caller passes a language hint (from LocaleProvider), only
+  // show that narrative. When no hint is passed, default to the legacy
+  // "stacked EN+BN" rendering so non-locale consumers keep working.
+  // Fallback chain: requested language → the other one → first available.
+  const chosenExplanation =
+    language === 'bn'
+      ? (explanationBn ?? explanationEn)
+      : language === 'en'
+      ? (explanationEn ?? explanationBn)
+      : explanationEn ?? explanationBn;
+
+  // Bengali-script label helpers — the AI emits followup labels as
+  // nested { en, bn } objects inside ai_followup_action. Unwrap them
+  // so the Recommended-action card reads in the active language.
+  const unwrapBilingual = (v: unknown): string | undefined => {
+    if (!v) return undefined;
+    if (typeof v === 'string') return v;
+    if (typeof v === 'object') {
+      const obj = v as Record<string, unknown>;
+      if (language === 'bn') {
+        const bn = (obj.bn ?? obj.en) as unknown;
+        if (typeof bn === 'string') return bn;
+      } else {
+        const en = (obj.en ?? obj.bn) as unknown;
+        if (typeof en === 'string') return en;
+      }
+      // Last resort: any string field
+      for (const val of Object.values(obj)) {
+        if (typeof val === 'string') return val;
+      }
+    }
+    return undefined;
+  };
 
   return (
     <div className={`p-4 rounded-lg border ${meta.rowBg} border-zinc-200`}>
@@ -224,20 +259,27 @@ export function AnomalyDetailPanel({
             <span className="text-xs text-zinc-500">
               Owner: {meta.ownerRole.replace('_', ' ')}
             </span>
+            {language && (
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-100 text-zinc-500 uppercase tracking-wide">
+                {language}
+              </span>
+            )}
           </div>
           <p className="text-sm text-zinc-700 mt-1">{description ?? meta.description}</p>
 
-          {/* Situation — AI's bilingual narrative. Both EN and BN render
-              stacked so reviewers can cross-check; the AI emits both. */}
-          {(explanationEn || explanationBn) && (
+          {/* Situation — AI's bilingual narrative. When a language is
+              explicitly selected, render ONLY that language. When
+              neither is selected (legacy path), render both stacked so
+              reviewers can cross-check. */}
+          {chosenExplanation && (
             <div className="mt-3">
               <div className="text-xs font-medium text-zinc-500 uppercase mb-1">Situation</div>
-              {explanationEn && (
-                <p className="text-sm text-zinc-900 leading-snug">{explanationEn}</p>
-              )}
-              {explanationBn && (
-                <p className="text-sm text-zinc-700 leading-snug mt-1" lang="bn">{explanationBn}</p>
-              )}
+              <p
+                className="text-sm text-zinc-900 leading-snug"
+                lang={language === 'bn' ? 'bn' : 'en'}
+              >
+                {chosenExplanation}
+              </p>
             </div>
           )}
 
@@ -247,16 +289,27 @@ export function AnomalyDetailPanel({
           {(aiRecommendation || aiFollowup || recommendedAction) && (
             <div className="mt-3">
               <div className="text-xs font-medium text-zinc-500 uppercase mb-1">Recommended action</div>
-              {recommendedAction && (
-                <p className="text-sm text-zinc-900 leading-snug">{recommendedAction}</p>
-              )}
-              {(aiRecommendation || aiFollowup) && (
+              {(() => {
+                // Try the bilingual-aware unwrap first; the AI emits
+                // followup labels as { en, bn } objects.
+                const label = unwrapBilingual(aiRecommendation) ?? recommendedAction;
+                if (!label) return null;
+                return (
+                  <p
+                    className="text-sm text-zinc-900 leading-snug"
+                    lang={language === 'bn' ? 'bn' : 'en'}
+                  >
+                    {label}
+                  </p>
+                );
+              })()}
+              {(aiFollowup) && (
                 <p className="text-xs text-zinc-500 mt-1">
-                  AI recommendation: <span className="font-mono">{aiRecommendation ?? '—'}</span>
+                  AI recommendation: <span className="font-mono">{unwrapBilingual(aiRecommendation) ?? '—'}</span>
                   {aiFollowup && (
                     <>
                       {' · '}
-                      workflow: <span className="font-mono">{aiFollowup}</span>
+                      workflow: <span className="font-mono">{unwrapBilingual(aiFollowup) ?? '—'}</span>
                     </>
                   )}
                 </p>

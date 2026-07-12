@@ -38,7 +38,7 @@ const SCENARIOS: Scenario[] = [
     subtitle: 'A shared-cash value the operator never updates manually',
     body:
       'Cash drawer says 500 ৳ but real transactions show a net -1,200 ৳ outflow in the last hour. The AI\'s projection should flag this within seconds and suggest a top-up.',
-    href: '/simulate/agent?selectedId=2',
+    href: '/simulate/agent?agent=2',
   },
   {
     key: 'B',
@@ -46,7 +46,7 @@ const SCENARIOS: Scenario[] = [
     subtitle: 'A high-severity alert fires while the agent is already under pressure',
     body:
       'The dashboard surfaces the alert above the projection card so the operator can decide whether to escalate, top up, or both. The narrative explains both signals together.',
-    href: '/admin/alerts?agent_id=2',
+    href: '/admin/alerts?agent=2',
   },
   {
     key: 'C',
@@ -62,7 +62,7 @@ const SCENARIOS: Scenario[] = [
     subtitle: 'A critical alert escalates to the right owner with full audit history',
     body:
       'Owner role is derived from the detector type (area_manager for velocity, central_ops for cross-agent graph patterns). Every acknowledgement and escalation writes an audit row.',
-    href: '/admin/alerts?status=open',
+    href: '/admin/alerts',
   },
 ];
 

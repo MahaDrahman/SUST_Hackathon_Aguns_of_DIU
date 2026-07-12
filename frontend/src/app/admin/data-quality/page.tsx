@@ -6,21 +6,28 @@
  *   2. Balance conflicts (reported vs expected)
  *   3. Top banner when recommended_confidence_cap === LOW
  *
- * Renders a top banner when the AI flags data as too stale / too
- * conflicting to trust. The contents page on /admin/metrics page
- * also notes degraded data quality — this page is the dedicated one.
+ * The AI service returns a NESTED response:
+ *   { freshness: { providers: { bkash: { last_update_ts, age_minutes,
+ *                       status, ... }, ... }, recommended_confidence_cap },
+ *     conflicts: { conflicts: [ { agent_id, provider_id, expected, reported,
+ *                       diff_pct }, ... ] } }
+ * Earlier revisions of this page assumed the providers/conflicts arrays
+ * were flattened — that mismatch silently rendered the page as
+ * "No feed-freshness data" / "No balance conflicts" even when the AI
+ * had real values. Now we read the nested shape and adapt defensively
+ * (older flat-array responses still work).
  */
 
 import { useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 
-interface FreshnessItem {
+interface FreshnessRow {
   provider: string;
   last_event_at?: string | null;
   age_minutes?: number | null;
   status?: 'fresh' | 'stale' | 'unknown' | string;
 }
-interface ConflictItem {
+interface ConflictRow {
   agent_id?: number;
   provider_id?: number;
   provider_name?: string;
@@ -29,10 +36,58 @@ interface ConflictItem {
   diff_pct?: number;
 }
 interface DataQualityResponse {
-  freshness?: FreshnessItem[];
-  conflicts?: ConflictItem[];
+  /** Nested shape — { providers: { bkash: {...} }, recommended_confidence_cap } */
+  freshness?:
+    | { providers?: Record<string, any>; recommended_confidence_cap?: string }
+    | FreshnessRow[];
+  /** Nested shape — { conflicts: [...] } */
+  conflicts?:
+    | { conflicts?: ConflictRow[] }
+    | ConflictRow[];
   recommended_confidence_cap?: 'LOW' | 'NORMAL' | 'HIGH' | string;
   ai_down?: boolean;
+}
+
+/**
+ * Normalize whatever the AI returns into two flat arrays. Returns
+ * [freshnessRows, conflictRows, cap].
+ */
+function normalize(
+  raw: any,
+): [FreshnessRow[], ConflictRow[], string | undefined] {
+  // Freshness: handle nested { providers: { bkash: {...}, ... } } or flat array.
+  let freshnessRows: FreshnessRow[] = [];
+  const f = raw?.freshness;
+  if (f) {
+    if (Array.isArray(f)) {
+      freshnessRows = f;
+    } else if (f.providers && typeof f.providers === 'object') {
+      freshnessRows = Object.entries(f.providers).map(([name, v]) => ({
+        provider: name,
+        last_event_at: (v as any)?.last_update_ts ?? null,
+        age_minutes: (v as any)?.age_minutes ?? null,
+        status: ((v as any)?.status ?? 'UNKNOWN').toString().toLowerCase(),
+      }));
+    }
+  }
+
+  // Conflicts: handle nested { conflicts: [...] } or flat array.
+  let conflictRows: ConflictRow[] = [];
+  const c = raw?.conflicts;
+  if (c) {
+    if (Array.isArray(c)) {
+      conflictRows = c;
+    } else if (Array.isArray(c.conflicts)) {
+      conflictRows = c.conflicts;
+    }
+  }
+
+  // Cap: can live on freshness or top-level.
+  const cap =
+    (typeof f === 'object' && !Array.isArray(f) && f?.recommended_confidence_cap) ||
+    raw?.recommended_confidence_cap;
+
+  return [freshnessRows, conflictRows, cap];
 }
 
 export default function DataQualityPage() {
@@ -50,19 +105,28 @@ export default function DataQualityPage() {
 
   useEffect(refresh, []);
 
+  // Always normalize — if AI returns the nested shape the page now
+  // still has rows to show. If we already normalized once, re-running
+  // the normalizer on the normalized data is a no-op.
+  const [freshnessRows, conflictRows, cap] = data ? normalize(data) : [[], [], undefined];
+  const aiDown = !!(data as any)?.ai_down;
+
   return (
     <div>
       <h1 className="text-2xl font-bold mb-1">Data quality</h1>
-      <p className="text-sm text-zinc-500 mb-6">How fresh is each provider's feed, and where do reported balances disagree with the AI's expected totals?</p>
+      <p className="text-sm text-zinc-500 mb-6">
+        How fresh is each provider&apos;s feed, and where do reported balances
+        disagree with the AI&apos;s expected totals?
+      </p>
 
-      {data?.recommended_confidence_cap === 'LOW' && (
+      {cap === 'LOW' && (
         <div className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-4 mb-6 text-sm">
           <strong className="font-semibold">Low-confidence:</strong> all AI outputs should be reviewed with extra caution.
           Either a feed is stale or balance conflicts exceed thresholds — see the panels below for detail.
         </div>
       )}
 
-      {data?.ai_down && (
+      {aiDown && (
         <div className="bg-red-50 border border-red-300 text-red-900 rounded-xl p-4 mb-6 text-sm">
           AI service is degraded — data quality endpoint not available. Showing last known values when available; refresh when the AI recovers.
         </div>
@@ -80,10 +144,15 @@ export default function DataQualityPage() {
           {/* Freshness */}
           <div className="bg-white border rounded-xl p-5 shadow-sm">
             <div className="flex items-baseline justify-between mb-3">
-              <h2 className="font-semibold">Feed freshness</h2>
+              <h2 className="font-semibold">
+                Feed freshness
+                <span className="ml-2 text-xs font-normal text-zinc-500">
+                  {freshnessRows.length} provider{freshnessRows.length === 1 ? '' : 's'}
+                </span>
+              </h2>
               <button onClick={refresh} className="text-xs text-blue-600 hover:underline">Refresh</button>
             </div>
-            {!data.freshness || data.freshness.length === 0 ? (
+            {freshnessRows.length === 0 ? (
               <p className="text-sm text-zinc-400">No feed-freshness data from the AI yet.</p>
             ) : (
               <table className="w-full text-sm">
@@ -96,7 +165,7 @@ export default function DataQualityPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.freshness.map(f => {
+                  {freshnessRows.map(f => {
                     const status = (f.status ?? 'unknown').toString().toLowerCase();
                     const tone = status === 'fresh' ? 'green' : status === 'stale' ? 'red' : 'zinc';
                     return (
@@ -121,8 +190,13 @@ export default function DataQualityPage() {
 
           {/* Conflicts */}
           <div className="bg-white border rounded-xl p-5 shadow-sm">
-            <h2 className="font-semibold mb-3">Balance conflicts</h2>
-            {!data.conflicts || data.conflicts.length === 0 ? (
+            <h2 className="font-semibold mb-3">
+              Balance conflicts
+              <span className="ml-2 text-xs font-normal text-zinc-500">
+                {conflictRows.length} flag{conflictRows.length === 1 ? '' : 's'}
+              </span>
+            </h2>
+            {conflictRows.length === 0 ? (
               <p className="text-sm text-zinc-400">No balance conflicts. AI expectations match reported balances.</p>
             ) : (
               <table className="w-full text-sm">
@@ -136,7 +210,7 @@ export default function DataQualityPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {data.conflicts.map((c, i) => (
+                  {conflictRows.map((c, i) => (
                     <tr key={i} className="border-t border-zinc-100">
                       <td className="py-1.5 tabular-nums">{c.agent_id ?? '—'}</td>
                       <td className="py-1.5">{c.provider_name ?? c.provider_id ?? '—'}</td>
