@@ -11,6 +11,7 @@ import {
   AnomalyChip,
   AnomalyDetailPanel,
 } from '@/components/anomaly-badge';
+import { effectiveAlertType } from '@/lib/effective-type';
 
 export default function AgentDashboard() {
   const [stakeholders, setStakeholders] = useState<any[]>([]);
@@ -370,8 +371,8 @@ export default function AgentDashboard() {
         {selectedAlert && (
           <div className="mt-4">
             <AnomalyDetailPanel
-              type={selectedAlert.type}
-              evidenceExtra={(() => {
+              type={effectiveAlertType(selectedAlert)}
+              evidenceJson={(() => {
                 try {
                   return selectedAlert.evidence_json
                     ? JSON.parse(selectedAlert.evidence_json)

@@ -395,8 +395,8 @@ export default function AdminAlertsPage() {
       {selectedAlert && (
         <div className="mt-4">
           <AnomalyDetailPanel
-            type={selectedAlert.type}
-            evidenceExtra={(() => {
+            type={effectiveAlertType(selectedAlert)}
+            evidenceJson={(() => {
               try {
                 return selectedAlert.evidence_json
                   ? JSON.parse(selectedAlert.evidence_json)

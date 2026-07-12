@@ -201,7 +201,7 @@ export default function StakeholderProfilePage() {
           <AnomalyDetailPanel
             type={effectiveAlertType(selectedAlert)}
             severity={selectedAlert.severity}
-            evidenceExtra={(() => {
+            evidenceJson={(() => {
               try {
                 return selectedAlert.evidence_json ? JSON.parse(selectedAlert.evidence_json) : null;
               } catch {
