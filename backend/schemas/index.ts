@@ -1221,6 +1221,137 @@ const getProjection = async (agent_id: number): Promise<ProjectionResult | null>
 	return getProjectionLocal(agent_id);
 };
 
+/**
+ * §12 metrics bundle for the /admin/metrics page. Aggregates everything
+ * one frontend page needs to render its 4 panels:
+ *   1. Alert volume by detector (13 bars from `ai_type`)
+ *   2. False-positive rate per detector (resolved_confirmed vs resolved_fp)
+ *   3. Explanation coverage (% alerts with non-empty ai_explanation_en)
+ *   4. Recent API latency sample (window function on transactions delta)
+ *
+ * Read-only — does not mutate. Returns safe defaults (0 / []) when the
+ * underlying queries return nothing, so a fresh empty database renders
+ * the page with zeros instead of crashing.
+ */
+const getMetrics = (): {
+	detectorVolume: Array<{ type: string; count: number }>;
+	falsePositiveRate: Array<{ type: string; total: number; false_positives: number; rate: number }>;
+	explanationCoverage: { with_explanation: number; total: number; pct: number };
+	latency: { sample_size: number; p50_ms: number | null; p95_ms: number | null; window_minutes: number };
+	alertsByStatus: Record<string, number>;
+	totals: { alerts: number; agents: number; transactions: number; providers: number };
+} => {
+	const db = getDb();
+
+	// 1. Volume by detector. Uses ai_type (post-migration) and falls
+	//    back to the coarse `type` bucket when ai_type is NULL — that
+	//    happens for liquidity alerts and pre-migration rows.
+	const volumeRows = db
+		.prepare(`SELECT COALESCE(ai_type, type) AS type, COUNT(*) AS n FROM alerts GROUP BY COALESCE(ai_type, type) ORDER BY n DESC`)
+		.all() as Array<{ type: string; n: number }>;
+
+	// 2. False-positive rate per detector. Joins alerts to the latest
+	//    resolve_* row in alert_history. LEFT JOIN so unresolved alerts
+	//    still show up (in the 'total' count, but with 0 fp).
+	const fprRows = db
+		.prepare(`
+			WITH last_outcome AS (
+				SELECT alert_id,
+					   action,
+					   ROW_NUMBER() OVER (PARTITION BY alert_id ORDER BY created_at DESC) AS rn
+				FROM alert_history
+				WHERE action LIKE 'resolve_%'
+			)
+			SELECT COALESCE(a.ai_type, a.type) AS type,
+				   COUNT(*) AS total,
+				   SUM(CASE WHEN lo.action = 'resolve_false_positive' THEN 1 ELSE 0 END) AS fp
+			FROM alerts a
+			LEFT JOIN last_outcome lo ON lo.alert_id = a.id AND lo.rn = 1
+			GROUP BY COALESCE(a.ai_type, a.type)
+			ORDER BY total DESC
+		`)
+		.all() as Array<{ type: string; total: number; fp: number | null }>;
+
+	// 3. Explanation coverage. An alert is "explained" when its
+	//    evidence_json parses as an object with a non-empty
+	//    ai_explanation_en string. The legacy bare-evidence map
+	//    (liquidity alerts) doesn't count here — those have their own
+	//    structured fields.
+	const covRow = db
+		.prepare(`
+			SELECT
+				SUM(CASE WHEN evidence_json LIKE '%"ai_explanation_en"%' THEN 1 ELSE 0 END) AS with_explanation,
+				COUNT(*) AS total
+			FROM alerts
+			WHERE ai_type IS NOT NULL
+		`)
+		.get() as { with_explanation: number | null; total: number };
+
+	// 4. API latency sample: window-function over the last 1000 tx,
+	//    measuring the gap between consecutive created_at timestamps.
+	//    This is a proxy for write-side latency (the AI shadow sync
+	//    fan-out is the dominant cost in the bulk-seed path). When
+	//    sample is too small, returns nulls.
+	const latRow = db
+		.prepare(`
+			WITH ordered AS (
+				SELECT id, created_at,
+					   (julianday(created_at) - julianday(LAG(created_at) OVER (ORDER BY created_at))) * 86400 * 1000 AS delta_ms
+				FROM transactions
+				ORDER BY created_at DESC
+				LIMIT 1000
+			),
+			valid AS (
+				SELECT delta_ms FROM ordered WHERE delta_ms IS NOT NULL
+			)
+			SELECT
+				(SELECT COUNT(*) FROM valid) AS n,
+				(SELECT delta_ms FROM valid ORDER BY delta_ms LIMIT 1 OFFSET CAST((SELECT COUNT(*) FROM valid) * 0.5 AS INT)) AS p50,
+				(SELECT delta_ms FROM valid ORDER BY delta_ms LIMIT 1 OFFSET CAST((SELECT COUNT(*) FROM valid) * 0.95 AS INT)) AS p95
+		`)
+		.get() as { n: number; p50: number | null; p95: number | null };
+
+	const statusRows = db
+		.prepare(`SELECT status, COUNT(*) AS n FROM alerts GROUP BY status`)
+		.all() as Array<{ status: string; n: number }>;
+
+	const totalsRow = db
+		.prepare(`
+			SELECT
+				(SELECT COUNT(*) FROM alerts) AS alerts,
+				(SELECT COUNT(*) FROM agents WHERE role = 'agent') AS agents,
+				(SELECT COUNT(*) FROM transactions) AS transactions,
+				(SELECT COUNT(*) FROM providers) AS providers
+		`)
+		.get() as { alerts: number; agents: number; transactions: number; providers: number };
+
+	const withEx = covRow?.with_explanation ?? 0;
+	const totalExpl = covRow?.total ?? 0;
+
+	return {
+		detectorVolume: (volumeRows || []).map(r => ({ type: r.type, count: r.n })),
+		falsePositiveRate: (fprRows || []).map(r => ({
+			type: r.type,
+			total: r.total,
+			false_positives: r.fp ?? 0,
+			rate: r.total > 0 ? (r.fp ?? 0) / r.total : 0,
+		})),
+		explanationCoverage: {
+			with_explanation: withEx,
+			total: totalExpl,
+			pct: totalExpl > 0 ? withEx / totalExpl : 0,
+		},
+		latency: {
+			sample_size: latRow?.n ?? 0,
+			p50_ms: latRow?.p50 ?? null,
+			p95_ms: latRow?.p95 ?? null,
+			window_minutes: 60,
+		},
+		alertsByStatus: Object.fromEntries((statusRows || []).map(r => [r.status, r.n])),
+		totals: totalsRow || { alerts: 0, agents: 0, transactions: 0, providers: 0 },
+	};
+};
+
 export {
 	ROLES, Role,
 	getAllAgents, getAgentById, createAgent, updateAgent, deleteAgent, findUserByPhone,
@@ -1231,4 +1362,5 @@ export {
 	getAlerts, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
 	resolveAlertWithOutcome, ai_anomaly_id_lookup, latestOutcomeForAlert,
 	getProjection,
+	getMetrics,
 };

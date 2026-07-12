@@ -1,1 +1,22 @@
 @import "tailwindcss";
+
+/* English uses Inter, Bengali uses Noto Sans Bengali. The lang
+   attribute on a node (set by anomaly-badge.tsx on BN explanation
+   lines) makes the browser pick the right one. */
+html {
+  font-family: var(--font-inter), system-ui, sans-serif;
+}
+[lang="bn"] {
+  font-family: var(--font-noto-bn), var(--font-inter), system-ui, sans-serif;
+}
+
+/* Subtle loading shimmer for the cards on /admin/metrics etc. */
+@keyframes shimmer {
+  0% { background-position: -200% 0; }
+  100% { background-position: 200% 0; }
+}
+.shimmer {
+  background: linear-gradient(90deg, #f4f4f5 0%, #e4e4e7 50%, #f4f4f5 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+}

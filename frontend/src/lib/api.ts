@@ -71,4 +71,25 @@ export const api = {
   calibration: {
     get: () => request('/operations/calibration'),
   },
+  // §12 evidence: combined metrics for the Metrics page.
+  metrics: {
+    get: () => request('/operations/metrics'),
+  },
+  // AI per-agent narratives (bilingual template renderer).
+  narrate: (agentId: number, template_key: string, vars: Record<string, unknown>) =>
+    request(`/operations/agents/${agentId}/narrate`, {
+      method: 'POST',
+      body: JSON.stringify({ template_key, vars }),
+    }),
+  // AI per-agent anomaly list (the raw detector output).
+  aiAnomalies: (agentId: number) => request(`/operations/agents/${agentId}/anomalies`),
+  // AI per-agent liquidity forecast (24h projection).
+  aiForecast: (agentId: number) => request(`/operations/agents/${agentId}/forecast`),
+  // Data quality: feed freshness + balance conflicts.
+  dataQuality: () => request('/operations/data-quality'),
+  // Stakeholder CRUD (admin side).
+  stakeholdersUpdate: (id: number, body: any) =>
+    request(`/stakeholders/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+  stakeholdersDelete: (id: number) =>
+    request(`/stakeholders/${id}`, { method: 'DELETE' }),
 };

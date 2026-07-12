@@ -52,6 +52,7 @@ const getAnomalies = (req: Request): Promise<object> => api.operations.getAnomal
 const narrate = (req: Request): Promise<object> => api.operations.narrate(req);
 const getDataQuality = (req: Request): Promise<object> => api.operations.getDataQuality(req);
 const getAutoCalibration = (req: Request): Promise<object> => api.operations.getAutoCalibration(req);
+const getMetrics = (_req: Request): Promise<object> => api.operations.getMetrics(_req);
 
 const controllers = {
 	resetConnection,
@@ -64,7 +65,7 @@ const controllers = {
 	listBalances, showLiquidity, listAgentLiquidity, getProjection, setBalance,
 	sendTransaction, listTransactions,
 	listAlerts, createNewAlert, updateAlert, getAlertAudit, scanAlerts, markAlertSeen, resolveAlert,
-	getForecast, getAnomalies, narrate, getDataQuality, getAutoCalibration,
+	getForecast, getAnomalies, narrate, getDataQuality, getAutoCalibration, getMetrics,
 };
 
 export default controllers;

@@ -133,6 +133,17 @@ router.get('/calibration', async (_req: express.Request, res: express.Response) 
 	}
 });
 
+// §12 metrics bundle — see backend/schemas.getMetrics. Public like
+// /calibration: it's a read-only aggregated dashboard, no PII.
+router.get('/metrics', async (_req: express.Request, res: express.Response) => {
+	try {
+		const result = await controllers.getMetrics(_req);
+		res.json({ success: true, data: result });
+	} catch (e: any) {
+		res.status(e.status || 400).json({ success: false, error: e.message });
+	}
+});
+
 // Liquidity (read for simulation + admin)
 router.get('/agents/liquidity', async (req: express.Request, res: express.Response) => {
 	try {

@@ -7,7 +7,7 @@ import {
 	createTransaction, getTransactions,
 	getAlerts, createAlert, updateAlertStatus, markAlertSeen, getAlertHistory, autoGenerateAlerts,
 	resolveAlertWithOutcome, ai_anomaly_id_lookup,
-	getAgentById, getProjection,
+	getAgentById, getProjection, getMetrics,
 } from '../schemas';
 import { aiClient } from './ai-client';
 import { isDegraded } from '../middlewares/degraded-mode';
@@ -258,6 +258,15 @@ const getAutoCalibrationHandler = async (_req: express.Request): Promise<object>
 	return result;
 };
 
+// §12 metrics: combined bundle for the /admin/metrics page. Read-only
+// aggregation — see schemas.getMetrics for the SQL. Not gated by
+// isDegraded() because all four panels are computed from local state
+// (alerts + alert_history + transactions) and degrade gracefully when
+// the AI is down.
+const getMetricsHandler = async (_req: express.Request): Promise<object> => {
+	return getMetrics();
+};
+
 const operationsApi = {
 	listProviders, addProvider,
 	getDrawer, setDrawer,
@@ -273,5 +282,6 @@ const operationsApi = {
 	narrate: narrateHandler,
 	getDataQuality: getDataQualityHandler,
 	getAutoCalibration: getAutoCalibrationHandler,
+	getMetrics: getMetricsHandler,
 };
 export default operationsApi;
